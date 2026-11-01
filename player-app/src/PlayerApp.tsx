@@ -823,6 +823,8 @@ function PlayerExperience({ storage, identity, liveData, screen, setScreen, sync
             {screen === 'clubs' ? (
               <ClubsScreen
                 demoMode={demoMode}
+                availableHeight={Math.max(0, contentHeight - 32)}
+                onFocusCard={() => mainScrollRef.current?.scrollTo({ y: 0, animated: false })}
                 memberClubs={memberClubs}
                 selectedMembership={selectedMembership}
                 viewState={clubsViewState}

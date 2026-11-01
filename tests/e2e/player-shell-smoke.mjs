@@ -153,7 +153,7 @@ try {
       expect((await audit()).storageCalls).toEqual(before.storageCalls); expect((await audit()).connectedMounts).toEqual(before.connectedMounts); expect((await audit()).forbiddenCalls).toEqual([]);
       await shot('saved-back-mode');
     });
-    await check('two-step wallet focus and published club passes fit 320/360/390px with isolated actions and stack restoration', async () => {
+    await check('Wallet card selection retains a bottom deck and published club passes fit 320/360/390px with isolated actions', async () => {
       const before = await audit();
       const memberships = [
         { clubName: 'Wonderland Card House', id: 'sample-austin-membership' },
@@ -196,15 +196,40 @@ try {
           await expect(pass).toBeVisible();
           await expect(button(`${other.clubName}, Active`)).toHaveCount(0);
           await expect(button('Back to wallet')).toBeVisible();
+          const preview = button('Show all membership cards');
+          await expect(preview).toBeVisible();
+          const inactive = page.getByRole('button', { name: `${other.clubName}, Active`, exact: true, includeHidden: true });
+          await expect(inactive).toBeDisabled();
+          const inactiveWrapper = inactive.locator('..');
+          await expect(inactiveWrapper).toHaveAttribute('aria-hidden', 'true');
+          expect(await inactiveWrapper.evaluate((element) => getComputedStyle(element).pointerEvents)).toBe('none');
+          const focusGeometry = {
+            selected: await pass.boundingBox(),
+            preview: await preview.boundingBox(),
+            deck: await page.getByTestId('membership-pass-deck').boundingBox()
+          };
+          result.membershipGeometry.push({ viewportWidth: width, club: membership.clubName, focused: focusGeometry });
+          expect(focusGeometry.preview.height).toBeGreaterThanOrEqual(44);
+          expect(focusGeometry.preview.height).toBeLessThanOrEqual(100);
+          expect(focusGeometry.preview.y - (focusGeometry.selected.y + focusGeometry.selected.height)).toBeGreaterThanOrEqual(32);
+          expect(focusGeometry.preview.y + focusGeometry.preview.height).toBeLessThanOrEqual(focusGeometry.deck.y + focusGeometry.deck.height + 1);
+          expect(focusGeometry.selected.x).toBeGreaterThanOrEqual(0);
+          expect(focusGeometry.selected.x + focusGeometry.selected.width).toBeLessThanOrEqual(width);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
           const focused = await audit();
           expect(focused.forbiddenCalls).toEqual(before.forbiddenCalls); expect(focused.storageCalls).toEqual(before.storageCalls);
           expect(focused.connectedMounts).toEqual(before.connectedMounts); expect(result.outbound).toEqual([]);
           await shot(`wallet-focused-${membership.id}-${width}`);
-          await button('Back to wallet').click();
+          // The compact remainder deck is an explicit collapse target; it never opens another club.
+          await preview.click();
           await expect(pass).toBeVisible();
           await expect(button(`${other.clubName}, Active`)).toBeVisible();
           await expect(button('Back to wallet')).toHaveCount(0);
+          await expect(button('Show all membership cards')).toHaveCount(0);
+          await pass.click({ position: { x: geometry.width / 2, y: geometry.activationY } });
+          await expect(button('Back to wallet')).toBeVisible();
+          await button('Back to wallet').click();
+          await expect(button(`${other.clubName}, Active`)).toBeVisible();
           await pass.click({ position: { x: geometry.width / 2, y: geometry.activationY } });
           await expect(button('Back to wallet')).toBeVisible();
           await pass.click();

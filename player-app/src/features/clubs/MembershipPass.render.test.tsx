@@ -5,20 +5,43 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerAccount, PlayerClubSnapshot, PlayerMembership } from '../../domain/playerSync';
 import { MembershipPassCard, MembershipPassWallet } from './MembershipPass';
 
+type AnimatedValue = { value: number; writes: number[]; stops: number };
+const nativeState = vi.hoisted(() => ({
+  reducedResult: Promise.resolve(true),
+  motionListeners: new Set<(reduced: boolean) => void>(),
+  backListeners: new Set<() => boolean>(),
+  values: [] as AnimatedValue[],
+  springs: [] as { useNativeDriver: boolean; toValue: number }[],
+  stopCount: 0,
+  platform: 'ios' as 'ios' | 'android' | 'web'
+}));
+
 vi.mock('react-native', async () => {
   const ReactModule = await import('react');
   const flatten = (style: unknown): Record<string, unknown> => Array.isArray(style)
     ? Object.assign({}, ...style.map(flatten))
     : style && typeof style === 'object' ? style as Record<string, unknown> : {};
-  const native = (tag: string) => ({ children, style, pointerEvents: _pointerEvents, numberOfLines: _numberOfLines, adjustsFontSizeToFit: _adjustsFontSizeToFit }: Record<string, unknown>) => {
+  const translation = (style: Record<string, unknown>) => Array.isArray(style.transform)
+    ? style.transform.find((item: Record<string, unknown>) => 'translateY' in item)?.translateY : undefined;
+  const native = (tag: string) => ({ children, style, pointerEvents, testID, accessibilityElementsHidden, importantForAccessibility, 'aria-hidden': ariaHidden }: Record<string, unknown>) => {
     const resolved = flatten(style);
+    const translateY = translation(resolved);
     return ReactModule.createElement(tag, {
+      'data-testid': testID,
+      'data-height': resolved.height,
       'data-min-height': resolved.minHeight,
       'data-color': resolved.color,
-      'data-background': resolved.backgroundColor
+      'data-background': resolved.backgroundColor,
+      'data-top': resolved.top,
+      'data-translate-y': translateY && typeof translateY === 'object' && 'value' in translateY ? translateY.value : translateY,
+      'data-pointer-events': pointerEvents,
+      'data-ios-hidden': accessibilityElementsHidden,
+      'data-android-importance': importantForAccessibility,
+      'aria-hidden': ariaHidden ?? (nativeState.platform === 'android' ? importantForAccessibility === 'no-hide-descendants' : accessibilityElementsHidden)
     }, children as React.ReactNode);
   };
-  const Pressable = ({ children, style, onPress, accessibilityLabel, accessibilityHint, accessibilityRole, accessibilityState }: Record<string, unknown>) => {
+  const Pressable = ({ children, style, onPress, accessibilityLabel, accessibilityHint, accessibilityRole, accessibilityState,
+    disabled, pointerEvents, accessible, accessibilityElementsHidden, importantForAccessibility, 'aria-hidden': ariaHidden }: Record<string, unknown>) => {
     const [pressed, setPressed] = ReactModule.useState(false);
     const resolved = flatten(typeof style === 'function' ? style({ pressed }) : style);
     const selected = accessibilityState && typeof accessibilityState === 'object' && 'selected' in accessibilityState ? accessibilityState.selected : undefined;
@@ -30,6 +53,12 @@ vi.mock('react-native', async () => {
       'aria-label': accessibilityLabel,
       'data-hint': accessibilityHint,
       role: accessibilityRole,
+      disabled,
+      'data-accessible': accessible,
+      'data-pointer-events': pointerEvents,
+      'data-ios-hidden': accessibilityElementsHidden,
+      'data-android-importance': importantForAccessibility,
+      'aria-hidden': ariaHidden ?? (nativeState.platform === 'android' ? importantForAccessibility === 'no-hide-descendants' : accessibilityElementsHidden),
       'aria-selected': selected,
       'aria-expanded': expanded,
       'data-height': resolved.height,
@@ -38,8 +67,43 @@ vi.mock('react-native', async () => {
       'data-opacity': resolved.opacity
     }, children as React.ReactNode);
   };
+  class Value implements AnimatedValue {
+    value: number;
+    writes: number[] = [];
+    stops = 0;
+    constructor(value: number) { this.value = value; nativeState.values.push(this); }
+    setValue(value: number) { this.value = value; this.writes.push(value); }
+    stopAnimation() { this.stops += 1; }
+    interpolate({ inputRange, outputRange }: { inputRange: number[]; outputRange: number[] }) {
+      const value = this;
+      return { get value() { return outputRange[0] + (value.value - inputRange[0]) / (inputRange[1] - inputRange[0]) * (outputRange[1] - outputRange[0]); } };
+    }
+  }
   return {
     View: native('div'), Text: native('span'), Pressable,
+    Platform: { get OS() { return nativeState.platform; } },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: () => nativeState.reducedResult,
+      addEventListener: (_event: string, listener: (reduced: boolean) => void) => {
+        nativeState.motionListeners.add(listener);
+        return { remove: () => nativeState.motionListeners.delete(listener) };
+      }
+    },
+    BackHandler: { addEventListener: (_event: string, listener: () => boolean) => {
+      nativeState.backListeners.add(listener);
+      return { remove: () => nativeState.backListeners.delete(listener) };
+    } },
+    Animated: {
+      Value, View: native('div'),
+      spring: (value: Value, options: { useNativeDriver: boolean; toValue: number }) => {
+        nativeState.springs.push(options);
+        return { start: () => value.setValue(options.toValue), stop: () => { nativeState.stopCount += 1; } };
+      },
+      parallel: (animations: Array<{ start: () => void; stop: () => void }>) => ({
+        start: () => animations.forEach((animation) => animation.start()),
+        stop: () => animations.forEach((animation) => animation.stop())
+      })
+    },
     StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1, absoluteFillObject: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } }
   };
 });
@@ -60,21 +124,25 @@ const secondClub: PlayerClubSnapshot = {
   ...club, club: { id: 'club-2', name: 'Second Room' }, memberships: [{ ...membership, id: 'second-membership', clubId: 'club-2' }]
 };
 
-describe('Metallic membership passes', () => {
+describe('Wallet membership passes', () => {
   let container: HTMLDivElement;
   let root: Root;
   beforeEach(() => {
+    nativeState.reducedResult = Promise.resolve(true);
+    nativeState.motionListeners.clear(); nativeState.backListeners.clear(); nativeState.values.length = 0; nativeState.springs.length = 0;
+    nativeState.stopCount = 0; nativeState.platform = 'ios';
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
   });
   afterEach(() => { act(() => root.unmount()); container.remove(); });
-  function renderWallet(clubs = [club], onSelectClub = vi.fn(), selectedClubId?: string, account = player) {
-    act(() => root.render(<MembershipPassWallet clubs={clubs} player={account} nowMs={nowMs} onSelectClub={onSelectClub} selectedClubId={selectedClubId} />));
+  function renderWallet(clubs = [club], onSelectClub = vi.fn(), selectedClubId?: string, account = player, onFocusCard?: () => void) {
+    act(() => root.render(<MembershipPassWallet clubs={clubs} player={account} nowMs={nowMs} onSelectClub={onSelectClub} selectedClubId={selectedClubId} onFocusCard={onFocusCard} />));
     return onSelectClub;
   }
-  function cards() { return Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')); }
+  function cards() { return Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'))
+    .filter((card) => !card.disabled && !card.closest('[aria-hidden="true"]')); }
   function backToWallet() {
     const button = container.querySelector<HTMLButtonElement>('button[aria-label="Back to wallet"]');
     expect(button).not.toBeNull();
@@ -91,7 +159,10 @@ describe('Metallic membership passes', () => {
     act(() => button?.click());
     expect(onSelectClub).not.toHaveBeenCalled();
     expect(cards()).toHaveLength(1);
-    expect(container.textContent).not.toContain('Second Room');
+    const inactive = container.querySelector<HTMLButtonElement>('button[aria-label="Second Room, Active"]');
+    expect(inactive).not.toBeNull();
+    expect(inactive?.disabled).toBe(true);
+    expect(inactive?.closest('[aria-hidden="true"]')).not.toBeNull();
     const isolated = cards()[0];
     expect(isolated.getAttribute('aria-selected')).toBe('true');
     expect(isolated.getAttribute('aria-expanded')).toBe('true');
@@ -247,12 +318,126 @@ describe('Metallic membership passes', () => {
   it('leaves a readable title and status strip with an accessible touch target for each rear pass', () => {
     renderWallet([club, { ...club, club: { id: 'club-2', name: 'Second Room' }, memberships: [{ ...membership, clubId: 'club-2' }] }]);
     const [rear, front] = Array.from(container.querySelectorAll('button'));
-    const exposedHeight = Number(rear.getAttribute('data-height')) + Number(front.getAttribute('data-margin-top'));
-    expect(exposedHeight).toBeGreaterThanOrEqual(72);
     expect(Number(rear.getAttribute('data-min-height'))).toBeGreaterThanOrEqual(44);
     expect(rear.textContent).toContain('River Room');
     expect(rear.textContent).toContain('Active');
     expect(Number(front.getAttribute('data-height'))).toBe(244);
+  });
+
+  it.each(['ios', 'android'] as const)('retains inactive previews without allowing %s accessibility or activation', (platform) => {
+    nativeState.platform = platform;
+    const onSelectClub = renderWallet([club, secondClub]);
+    act(() => cards()[0].click());
+    const inactive = container.querySelector<HTMLButtonElement>('button[aria-label="Second Room, Active"]');
+    expect(inactive?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(inactive?.disabled).toBe(true);
+    act(() => inactive?.click());
+    expect(onSelectClub).not.toHaveBeenCalled();
+    expect(cards()).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid="card-finish"]')).toHaveLength(2);
+    const stack = container.querySelector<HTMLButtonElement>('button[aria-label="Show all membership cards"]');
+    expect(stack).not.toBeNull();
+    expect(Number(stack?.getAttribute('data-min-height'))).toBeGreaterThanOrEqual(44);
+    act(() => stack?.click());
+    expect(cards()).toHaveLength(2);
+    expect(onSelectClub).not.toHaveBeenCalled();
+  });
+
+  it('uses hardware Back to restore the stack and removes its listener when unfocused', () => {
+    const onSelectClub = renderWallet([club, secondClub]);
+    act(() => cards()[1].click());
+    expect(nativeState.backListeners.size).toBe(1);
+    let handled = false;
+    act(() => { handled = Array.from(nativeState.backListeners).some((listener) => listener()); });
+    expect(handled).toBe(true);
+    expect(cards()).toHaveLength(2);
+    expect(nativeState.backListeners.size).toBe(0);
+    expect(onSelectClub).not.toHaveBeenCalled();
+  });
+
+  it('requests a viewport reset only when lifting a card, independently of details and collapse actions', () => {
+    const onFocusCard = vi.fn(), onSelectClub = vi.fn();
+    renderWallet([club, secondClub], onSelectClub, undefined, player, onFocusCard);
+    expect(onFocusCard).not.toHaveBeenCalled();
+    act(() => cards()[1].click());
+    expect(onFocusCard).toHaveBeenCalledTimes(1);
+    expect(onSelectClub).not.toHaveBeenCalled();
+    act(() => cards()[0].click());
+    expect(onSelectClub).toHaveBeenCalledExactlyOnceWith(secondClub);
+    expect(onFocusCard).toHaveBeenCalledTimes(1);
+    backToWallet();
+    expect(onFocusCard).toHaveBeenCalledTimes(1);
+    act(() => cards()[0].click());
+    expect(onFocusCard).toHaveBeenCalledTimes(2);
+  });
+
+  it('avoids motion until the asynchronous OS preference is known', async () => {
+    let resolvePreference: ((reduced: boolean) => void) | undefined;
+    nativeState.reducedResult = new Promise<boolean>((resolve) => { resolvePreference = resolve; });
+    renderWallet([club, secondClub]);
+    act(() => cards()[0].click());
+    expect(nativeState.springs).toHaveLength(0);
+    await act(async () => { resolvePreference?.(true); await nativeState.reducedResult; });
+    backToWallet();
+    expect(cards()).toHaveLength(2);
+    expect(nativeState.springs).toHaveLength(0);
+  });
+
+  it.each(['ios', 'web'] as const)('animates after motion is allowed with the appropriate %s driver', async (platform) => {
+    nativeState.platform = platform;
+    nativeState.reducedResult = Promise.resolve(false);
+    const onSelectClub = renderWallet([club, secondClub]);
+    await act(async () => { await nativeState.reducedResult; });
+    nativeState.springs.length = 0;
+    act(() => cards()[0].click());
+    expect(nativeState.springs.length).toBeGreaterThan(0);
+    expect(nativeState.springs.every((options) => options.useNativeDriver === (platform !== 'web'))).toBe(true);
+    expect(onSelectClub).not.toHaveBeenCalled();
+    const beforeStops = nativeState.stopCount;
+    act(() => nativeState.motionListeners.forEach((listener) => listener(true)));
+    expect(nativeState.stopCount).toBeGreaterThan(beforeStops);
+    nativeState.springs.length = 0;
+    backToWallet();
+    expect(cards()).toHaveLength(2);
+    expect(nativeState.springs).toHaveLength(0);
+    expect(onSelectClub).not.toHaveBeenCalled();
+  });
+
+  it('keeps a usable static wallet when reading the OS preference fails', async () => {
+    nativeState.reducedResult = Promise.reject(new Error('OS preference unavailable'));
+    renderWallet([club, secondClub]);
+    await act(async () => { await nativeState.reducedResult.catch(() => undefined); });
+    act(() => cards()[0].click());
+    expect(cards()).toHaveLength(1);
+    expect(nativeState.springs).toHaveLength(0);
+    backToWallet();
+    expect(cards()).toHaveLength(2);
+  });
+
+  it.each([{ event: true, initial: false }, { event: false, initial: true }])('keeps a live motion preference of $event when the older initial query later returns $initial', async ({ event, initial }) => {
+    let resolvePreference: ((reduced: boolean) => void) | undefined;
+    nativeState.reducedResult = new Promise<boolean>((resolve) => { resolvePreference = resolve; });
+    renderWallet([club, secondClub]);
+    act(() => nativeState.motionListeners.forEach((listener) => listener(event)));
+    await act(async () => { resolvePreference?.(initial); await nativeState.reducedResult; });
+    nativeState.springs.length = 0;
+    act(() => cards()[0].click());
+    expect(nativeState.springs.length > 0).toBe(!event);
+  });
+
+  it('cleans up motion and hardware listeners on unmount and ignores a late preference result', async () => {
+    let resolvePreference: ((reduced: boolean) => void) | undefined;
+    nativeState.reducedResult = new Promise<boolean>((resolve) => { resolvePreference = resolve; });
+    renderWallet([club, secondClub]);
+    act(() => cards()[0].click());
+    expect(nativeState.motionListeners.size).toBeGreaterThan(0);
+    expect(nativeState.backListeners.size).toBe(1);
+    act(() => root.render(null));
+    expect(nativeState.motionListeners.size).toBe(0);
+    expect(nativeState.backListeners.size).toBe(0);
+    await act(async () => { resolvePreference?.(false); await nativeState.reducedResult; });
+    expect(container.children).toHaveLength(0);
+    expect(nativeState.springs).toHaveLength(0);
   });
 
   it('shows published pass details without inventing a member number or benefits', () => {

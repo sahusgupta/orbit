@@ -54,6 +54,8 @@ export function ClubsScreen({
   onGame,
   onManageAccess,
   onViewEvents,
+  availableHeight,
+  onFocusCard,
   demoMode = false
 }: {
   memberClubs: PlayerClubSnapshot[];
@@ -70,6 +72,8 @@ export function ClubsScreen({
   onGame: (game: PlayerSyncGame) => void;
   onManageAccess: () => void;
   onViewEvents: () => void;
+  availableHeight?: number;
+  onFocusCard?: () => void;
   demoMode?: boolean;
 }) {
   const styles = useThemedStyles(baseStyles);
@@ -111,7 +115,8 @@ export function ClubsScreen({
       ) : null}
       {onOpenMembership && memberClubs.length ? (
         <MembershipPassWallet clubs={memberClubs.slice().sort((left, right) => compareClubDistance(left, right, originCoordinate))}
-          player={player} nowMs={nowMs} onSelectClub={onOpenMembership} selectedClubId={renderableClub?.club.id} />
+          player={player} nowMs={nowMs} onSelectClub={onOpenMembership} selectedClubId={renderableClub?.club.id}
+          availableHeight={availableHeight} onFocusCard={onFocusCard} />
       ) : null}
       {memberClubs.length ? memberClubs
         .slice()

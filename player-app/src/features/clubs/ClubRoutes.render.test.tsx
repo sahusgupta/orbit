@@ -16,7 +16,8 @@ vi.mock('react-native', async () => {
   const { nativePaintStyle } = await import('../../test-utils/nativeContrast');
   const minHeight = (style: unknown): number => Array.isArray(style) ? Math.max(0, ...style.map(minHeight))
     : style && typeof style === 'object' && 'minHeight' in style && typeof style.minHeight === 'number' ? style.minHeight : 0;
-  const element = (tag: string) => ({ children, onPress, accessibilityLabel, accessibilityRole, accessibilityState, editable, style, ...props }: Record<string, unknown>) =>
+  const element = (tag: string) => ({ children, onPress, accessibilityLabel, accessibilityRole, accessibilityState, editable, style,
+    accessibilityElementsHidden, importantForAccessibility, accessible: _accessible, pointerEvents: _pointerEvents, testID, ...props }: Record<string, unknown>) =>
     ReactModule.createElement(tag, {
       ...props,
       style: { backgroundColor: 'transparent', ...nativePaintStyle(style) },
@@ -25,8 +26,16 @@ vi.mock('react-native', async () => {
       ...(typeof accessibilityLabel === 'string' ? { 'aria-label': accessibilityLabel } : {}),
       ...(typeof accessibilityRole === 'string' ? { role: accessibilityRole } : {}),
       ...(accessibilityState && typeof accessibilityState === 'object' && 'selected' in accessibilityState ? { 'aria-selected': accessibilityState.selected } : {}),
+      ...(accessibilityElementsHidden || importantForAccessibility === 'no-hide-descendants' ? { 'aria-hidden': true } : {}),
+      'data-testid': testID,
       'data-min-height': minHeight(style)
     }, children as React.ReactNode);
+  class Value {
+    value: number;
+    constructor(value: number) { this.value = value; }
+    setValue(value: number) { this.value = value; }
+    stopAnimation() {}
+  }
   return {
     Modal: element('div'),
     Platform: { OS: 'web' },
@@ -34,6 +43,9 @@ vi.mock('react-native', async () => {
     Text: element('span'),
     TextInput: element('input'),
     View: element('div'),
+    Animated: { Value, View: element('div') },
+    AccessibilityInfo: { isReduceMotionEnabled: () => Promise.resolve(true), addEventListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: <T,>(styles: T) => styles }
   };
 });
