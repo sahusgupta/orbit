@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { pinnedEasCli, run } = require('../player-app/scripts/submit-testflight.cjs');
+const easRequire = createRequire(pinnedEasCli);
+const { Parser } = easRequire('@oclif/core');
+const BuildView = easRequire('../build/commands/build/view').default;
 const sourceSha = 'a'.repeat(40);
 const buildId = 'build_12345678';
 const projectId = 'bb2059b7-91b3-4a6b-a66e-d5618e794fd3';
@@ -27,6 +30,19 @@ function verifiedBuildSpawn(overrides = {}) {
 }
 
 describe('exact TestFlight submission guard', () => {
+  it('passes build query arguments accepted by the locked EAS CLI parser', async () => {
+    const spawn = verifiedBuildSpawn();
+    expect(run(arguments_, spawn)).toBe(0);
+    const queryArguments = spawn.mock.calls[1][1].slice(2);
+    const parsed = await Parser.parse(queryArguments, {
+      args: BuildView.args,
+      flags: BuildView.flags,
+      strict: true
+    });
+    expect(parsed.args.BUILD_ID).toBe(buildId);
+    expect(parsed.flags.json).toBe(true);
+  });
+
   it('uses the repository-locked EAS CLI and submits only the verified build ID', () => {
     const spawn = vi.fn()
       .mockReturnValueOnce({ status: 0, stdout: `${sourceSha}\n` })
@@ -53,7 +69,7 @@ describe('exact TestFlight submission guard', () => {
     expect(spawn).toHaveBeenNthCalledWith(
       2,
       process.execPath,
-      [pinnedEasCli, 'build:view', buildId, '--json', '--non-interactive'],
+      [pinnedEasCli, 'build:view', buildId, '--json'],
       { cwd: expect.stringMatching(/[\\/]player-app$/), encoding: 'utf8', shell: false }
     );
     expect(spawn).toHaveBeenNthCalledWith(

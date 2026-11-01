@@ -47,7 +47,7 @@ function run(arguments_ = process.argv.slice(2), spawn = spawnSync) {
 
   const buildView = spawn(
     process.execPath,
-    [pinnedEasCli, 'build:view', buildId, '--json', '--non-interactive'],
+    [pinnedEasCli, 'build:view', buildId, '--json'],
     { cwd: playerRoot, encoding: 'utf8', shell: false }
   );
   if (buildView.error) throw buildView.error;
