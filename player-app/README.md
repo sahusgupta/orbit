@@ -106,3 +106,5 @@ npm run submit:testflight --prefix player-app -- --build-id <EAS_BUILD_ID> --sou
 The guard verifies the selected EAS build record before submission and never selects “latest.” It does not submit the app for App Review.
 
 To target an existing internal TestFlight group without Expo creating a default group or inviting admins, append `--groups "<GROUP_NAME>" --no-auto-testflight-setup`. Repeat `--groups` for each explicitly authorized group. Create and verify the intended group in App Store Connect first; the submission guard preserves all exact-build checks and does not create groups or add testers itself.
+
+The production submission profile pins the verified existing Orbit App Store Connect app ID `6816617627`, so EAS skips interactive app discovery. Append `--non-interactive` for an unattended upload using existing configured EAS submission credentials; missing credentials fail rather than prompt. All exact-build and source checks still apply.

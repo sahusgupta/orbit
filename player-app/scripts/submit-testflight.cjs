@@ -28,6 +28,7 @@ function run(arguments_ = process.argv.slice(2), spawn = spawnSync) {
   const confirmation = readOption(arguments_, '--confirm');
   const groups = readGroups(arguments_);
   const skipAutomaticSetup = arguments_.includes('--no-auto-testflight-setup');
+  const nonInteractive = arguments_.includes('--non-interactive');
 
   if (!/^[A-Za-z0-9_-]{8,100}$/.test(buildId)) {
     throw new Error('Pass the reviewed EAS build identifier with --build-id. The latest build is never selected implicitly.');
@@ -87,7 +88,8 @@ function run(arguments_ = process.argv.slice(2), spawn = spawnSync) {
     [
       pinnedEasCli, 'submit', '--platform', 'ios', '--profile', 'production', '--id', buildId,
       ...groups.flatMap((group) => ['--groups', group]),
-      ...(skipAutomaticSetup ? ['--no-auto-testflight-setup'] : [])
+      ...(skipAutomaticSetup ? ['--no-auto-testflight-setup'] : []),
+      ...(nonInteractive ? ['--non-interactive'] : [])
     ],
     { cwd: playerRoot, stdio: 'inherit', shell: false }
   );

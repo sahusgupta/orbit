@@ -7,6 +7,7 @@ const { pinnedEasCli, run } = require('../player-app/scripts/submit-testflight.c
 const easRequire = createRequire(pinnedEasCli);
 const { Parser } = easRequire('@oclif/core');
 const BuildView = easRequire('../build/commands/build/view').default;
+const Submit = easRequire('../build/commands/submit').default;
 const sourceSha = 'a'.repeat(40);
 const buildId = 'build_12345678';
 const projectId = 'bb2059b7-91b3-4a6b-a66e-d5618e794fd3';
@@ -154,6 +155,37 @@ describe('exact TestFlight submission guard', () => {
       ],
       { cwd: expect.stringMatching(/[\\/]player-app$/), stdio: 'inherit', shell: false }
     );
+  });
+
+  it('forwards non-interactive exact-build submission options accepted by the locked EAS parser', async () => {
+    const spawn = verifiedBuildSpawn();
+    expect(run([
+      ...arguments_, '--groups', 'Orbit Wallet Preview', '--no-auto-testflight-setup', '--non-interactive'
+    ], spawn)).toBe(0);
+    expect(spawn).toHaveBeenNthCalledWith(
+      3,
+      process.execPath,
+      [
+        pinnedEasCli, 'submit', '--platform', 'ios', '--profile', 'production', '--id', buildId,
+        '--groups', 'Orbit Wallet Preview', '--no-auto-testflight-setup', '--non-interactive'
+      ],
+      { cwd: expect.stringMatching(/[\\/]player-app$/), stdio: 'inherit', shell: false }
+    );
+    const parsed = await Parser.parse(spawn.mock.calls[2][1].slice(2), {
+      args: Submit.args, flags: Submit.flags, strict: true
+    });
+    expect(parsed.flags).toMatchObject({
+      platform: 'ios', profile: 'production', id: buildId, groups: ['Orbit Wallet Preview'],
+      'auto-testflight-setup': false, 'non-interactive': true
+    });
+  });
+
+  it('retains source verification before non-interactive submission', () => {
+    const spawn = verifiedBuildSpawn({ gitCommitHash: 'b'.repeat(40) });
+    expect(() => run([
+      ...arguments_, '--groups', 'Orbit Wallet Preview', '--no-auto-testflight-setup', '--non-interactive'
+    ], spawn)).toThrow('does not match --source-sha');
+    expect(spawn).toHaveBeenCalledTimes(2);
   });
 
   it.each([undefined, '', '   ', '--latest', '  --latest', 'Group\nName', 'Group\0Name', 'Group\tName'])(

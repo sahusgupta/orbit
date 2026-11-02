@@ -54,6 +54,12 @@ describe('Orbit Player EAS build configuration', () => {
     }
   });
 
+  it('resolves production submission to the verified existing Orbit App Store Connect app', async () => {
+    const accessor = EasJsonAccessor.fromProjectPath(playerRoot);
+    const profile = await EasJsonUtils.getSubmitProfileAsync(accessor, Platform.IOS, 'production');
+    expect(profile.ascAppId).toBe('6816617627');
+  });
+
   it('keeps simulator compiler validation on production settings without incrementing store builds', async () => {
     const accessor = EasJsonAccessor.fromProjectPath(playerRoot);
     const profile = await EasJsonUtils.getBuildProfileAsync(accessor, Platform.IOS, 'simulator');

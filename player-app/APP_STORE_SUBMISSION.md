@@ -217,6 +217,8 @@ The guard invokes the repository-pinned EAS CLI, queries the selected build, and
 
 For a specific existing internal testing group, append `--groups "<GROUP_NAME>" --no-auto-testflight-setup` to the guarded upload command. Repeat `--groups` only for additional authorized groups. Create and verify the intended group in App Store Connect before uploading. Disabling automatic setup prevents Expo's default group creation and admin invitations; the guard itself creates no group and adds no tester.
 
+The production submission profile uses the verified existing Orbit App Store Connect app ID `6816617627`, avoiding interactive app discovery. Append `--non-interactive` to use configured EAS submission credentials without prompts. This option preserves every exact-build/source check and fails if the required credentials are unavailable.
+
 ## Rollback plan
 
 TestFlight/App Store rollback is a forward build, never a history rewrite or reuse of an old build number.
