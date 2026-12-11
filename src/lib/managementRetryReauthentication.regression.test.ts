@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { getAccountKeyFromAccess, getAccountKeyFromState, isPilotAccessActive } from '../domain/licensing';
-import { seedState } from '../domain/state';
+import { normalizeState, seedState } from '../domain/state';
 import type { AppState, PilotAccess } from '../domain/types';
 import { checkpointSha256 } from '../app/persistence/checkpointProtocol';
 import { compactManagementUsageTelemetry, getManagementStatePayloadBytes, getManagementStatePayloadError } from '../app/persistence/managementStatePayload';
@@ -163,6 +163,20 @@ function ports() {
 }
 
 describe('explicit Main authentication retry-resume boundary', () => {
+  it('passes the captured account access into an authoritative browser conflict reload', async () => {
+    const source = fixture('captured conflict source');
+    const remote = fixture('canonical conflict frame');
+    const loadDesktopManagementStateForAccount = vi.fn(async () => null);
+    const loadManagementStateFromLocalBridge = vi.fn(async () => ({ status: 'available', state: remote }));
+    const invoke = compose('loadAuthoritativeStateForTransition', {
+      loadDesktopManagementStateForAccount, loadManagementStateFromLocalBridge, getAccountKeyFromState, normalizeState
+    });
+    await expect(invoke(source)).resolves.toMatchObject({ scriptTemplates: remote.scriptTemplates });
+    expect(loadDesktopManagementStateForAccount).toHaveBeenCalledExactlyOnceWith(source.settings.pilotAccess);
+    expect(loadManagementStateFromLocalBridge).toHaveBeenCalledExactlyOnceWith(getAccountKeyFromState(source), undefined,
+      { access: source.settings.pilotAccess });
+  });
+
   it('does not reach sign-in persistence or recovery after the actual password-verification branch rejects', async () => {
     const h = ports();
     const verifyStaffSecret = vi.fn(async () => false);

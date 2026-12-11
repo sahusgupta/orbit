@@ -1314,7 +1314,7 @@ function App() {
     }
 
     try {
-      const record = await loadManagementStateFromLocalBridge(getAccountKeyFromState(sourceState));
+      const record = await loadManagementStateFromLocalBridge(getAccountKeyFromState(sourceState), undefined, { access });
       if (record.status === 'available' && record.state) {
         return normalizeState({
           ...record.state,

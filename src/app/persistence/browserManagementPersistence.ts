@@ -303,6 +303,10 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
     canAcceptRead?: () => boolean,
     options?: LocalBridgeReadOptions
   ): Promise<LocalBridgeStateResult> => {
+    // Explicit read credentials belong to this captured account, never to a
+    // prior save's cache entry or an unrelated active venue.
+    const suppliedAccess = options?.access;
+    if (suppliedAccess && getAccountKeyFromAccess(suppliedAccess) !== accountKey) return { status: 'unavailable' };
     if (blockedByAccount.has(accountKey)) throw new BrowserManagementRecoveryError('BROWSER_PENDING_RECONCILIATION', blockedByAccount.get(accountKey) || 'Pending work requires reconciliation.');
     const retained = pendingByAccount.get(accountKey) || volatileByAccount.get(accountKey);
     if (retained) {
@@ -310,7 +314,7 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
       const resumed = await publishStateToLocalBridge(retained.state);
       if (!resumed.ok) return { status: 'unavailable' };
     }
-    const access = accessByAccount.get(accountKey);
+    const access = suppliedAccess ?? accessByAccount.get(accountKey);
     const headers = { 'x-orbit-api-key': access?.authorizationCode || '' };
     const cap = capabilitiesByAccount.get(accountKey);
     if (cap) {

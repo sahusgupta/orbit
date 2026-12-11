@@ -63,7 +63,7 @@ export type LocalBridgeStateResult =
   | { status: 'unavailable' }
   | { status: 'available'; state?: AppState; revision?: number; isReadRevisionCurrent?: () => boolean; canAcceptReadRevision?: () => boolean; acceptReadRevision?: () => boolean };
 
-export type LocalBridgeReadOptions = { deferRevisionAcceptance?: boolean };
+export type LocalBridgeReadOptions = { deferRevisionAcceptance?: boolean; access?: PilotAccess };
 
 export class BrowserManagementRecoveryError extends Error {
   constructor(public readonly code: string, message: string) {

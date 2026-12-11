@@ -55,9 +55,12 @@ async function fixture(initialPending = false, options: {
   missingAfterRead?: boolean;
   unchangedRemote?: boolean;
   malformedNormalization?: boolean;
+  coldAuthenticatedRead?: boolean;
+  authenticated?: boolean;
 } = {}) {
   const base = baseState();
   const other = baseState(otherAccountKey);
+  if (other.settings.pilotAccess) other.settings.pilotAccess.authorizationCode = 'other-fixture-key';
   const remote = options.unchangedRemote ? structuredClone(base)
     : normalizeState({ ...base, profiles: base.profiles.map(profile => ({ ...profile, notes: 'external note' })) });
   let release = (_response: Response) => {};
@@ -72,12 +75,23 @@ async function fixture(initialPending = false, options: {
   vi.spyOn(headersBeforeBody, 'json').mockImplementation(() => { bodyStarted = true; return pendingBody; });
   let gets = 0;
   const posts: Array<{ expectedRevision: number; mutationId: string; state: AppState }> = [];
+  const readCredentials: Array<{ url: string; key: string | null }> = [];
+  let expectedCurrentKey = 'inert-fixture-key';
   const fetchState: typeof fetch = vi.fn(async (input, init) => {
     if (init?.method === 'POST') {
       expect(input).toBe(`${origin}/state`);
       const body: { expectedRevision: number; mutationId: string; state: AppState } = JSON.parse(String(init.body));
       posts.push(body);
       return new Response(JSON.stringify({ ok: true, revision: body.expectedRevision + 1 }), { status: 200 });
+    }
+    if (options.coldAuthenticatedRead) {
+      const key = new Headers(init?.headers).get('x-orbit-api-key');
+      readCredentials.push({ url: String(input), key });
+      const expected = input === `${origin}/state/${otherAccountKey}` ? 'other-fixture-key' : expectedCurrentKey;
+      if (key !== expected) return Response.json({ ok: false }, { status: 401 });
+      if (input === `${origin}/state/${otherAccountKey}`) return record(10, other, otherAccountKey);
+      gets += 1;
+      return options.deferBody ? headersBeforeBody : record(2, remote);
     }
     if (input === `${origin}/state/${otherAccountKey}`) return record(10, other, otherAccountKey);
     expect(input).toBe(`${origin}/state/${accountKey}`);
@@ -90,7 +104,7 @@ async function fixture(initialPending = false, options: {
   });
   const persistence = createManagementPersistence({ bridgeBaseUrl: origin, fetchState, firebaseEnabled: false,
     getDesktopPersistence: () => undefined, saveFirebaseState: async () => undefined, storage: localStorage });
-  await persistence.loadStateFromLocalBridge(accountKey);
+  if (!options.coldAuthenticatedRead) await persistence.loadStateFromLocalBridge(accountKey);
   let acceptanceChecks = 0;
   bridge.load.mockImplementation((key, canAcceptRead, readOptions) => persistence.loadStateFromLocalBridge(key, () => {
     acceptanceChecks += 1;
@@ -109,7 +123,7 @@ async function fixture(initialPending = false, options: {
   const root = createRoot(container);
   let mounted = false;
   function Harness({ activeAccountKey }: { activeAccountKey: string }) {
-    useManagementPlayerUpdateSync({ activeAccountKey, hasAuthenticated: true,
+    useManagementPlayerUpdateSync({ activeAccountKey, hasAuthenticated: options.authenticated ?? true,
       state: stateRef.current, stateRef, isManagementSavePending: () => gate.pending, setState,
       announceIncomingPlayerRequest: vi.fn(), clearUndo, setSaveStatus });
     return null;
@@ -127,7 +141,8 @@ async function fixture(initialPending = false, options: {
   await act(async () => { root.render(createElement(Harness, { activeAccountKey: accountKey })); });
   mounted = true;
   return {
-    base, other, remote, stateRef, gate, setState, clearUndo, setSaveStatus, posts, persistence, unmount,
+    base, other, remote, stateRef, gate, setState, clearUndo, setSaveStatus, posts, persistence, unmount, readCredentials,
+    renewKey: (key: string) => { expectedCurrentKey = key; },
     getCount: () => gets, bodyStarted: () => bodyStarted, acceptanceChecks: () => acceptanceChecks,
     queueAfterBody(callback: () => void) {
       expect(bodyStarted).toBe(true);
@@ -152,6 +167,64 @@ afterEach(async () => {
 });
 
 describe('actual browser persistence and incoming-sync composition', () => {
+  it('authenticates its first canonical poll with the current captured access before any save or warm read', async () => {
+    const f = await fixture(false, { coldAuthenticatedRead: true });
+    await act(async () => vi.waitFor(() => expect(f.readCredentials).toHaveLength(1)));
+    expect(f.readCredentials).toEqual([{ url: `${origin}/state/${accountKey}`, key: 'inert-fixture-key' }]);
+    expect(f.setState).toHaveBeenCalledOnce();
+    expect(f.stateRef.current.profiles[0].notes).toBe('external note');
+    expect(f.posts).toEqual([]);
+  });
+
+  it('binds cold reads to each account access and rejects the old body after an account switch', async () => {
+    const f = await fixture(false, { coldAuthenticatedRead: true, deferBody: true });
+    await act(async () => vi.waitFor(() => expect(f.readCredentials).toHaveLength(1)));
+    await f.switchAccount();
+    await act(async () => vi.waitFor(() => expect(f.readCredentials).toHaveLength(2)));
+    await f.release();
+    expect(f.readCredentials).toEqual([
+      { url: `${origin}/state/${accountKey}`, key: 'inert-fixture-key' },
+      { url: `${origin}/state/${otherAccountKey}`, key: 'other-fixture-key' }
+    ]);
+    expect(f.stateRef.current).toBe(f.other);
+    expect(f.setState).not.toHaveBeenCalled();
+    expect(bridge.cache).not.toHaveBeenCalled();
+    expect(f.posts).toEqual([]);
+    const access = f.other.settings.pilotAccess;
+    if (!access) throw new Error('Expected the synthetic other account access.');
+    const reads = f.readCredentials.length;
+    expect(await f.persistence.loadStateFromLocalBridge(accountKey, undefined, { access })).toEqual({ status: 'unavailable' });
+    expect(f.readCredentials).toHaveLength(reads);
+  });
+
+  it('uses renewed access on the next same-account poll without waiting for a save or remount', async () => {
+    const f = await fixture(false, { coldAuthenticatedRead: true });
+    await act(async () => vi.waitFor(() => expect(f.readCredentials).toHaveLength(1)));
+    const access = f.stateRef.current.settings.pilotAccess;
+    if (!access) throw new Error('Expected the current synthetic access.');
+    f.stateRef.current = { ...f.stateRef.current, settings: { ...f.stateRef.current.settings,
+      pilotAccess: { ...access, authorizationCode: 'renewed-fixture-key' } } };
+    f.renewKey('renewed-fixture-key');
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(f.readCredentials.map(read => read.key)).toEqual(['inert-fixture-key', 'renewed-fixture-key']);
+    expect(f.posts).toEqual([]);
+  });
+
+  it('does not send cold reads while unauthenticated or after the active account loses its captured state', async () => {
+    const signedOut = await fixture(false, { coldAuthenticatedRead: true, authenticated: false });
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(signedOut.readCredentials).toEqual([]);
+    expect(bridge.load).not.toHaveBeenCalled();
+    await signedOut.unmount();
+    const f = await fixture(false, { coldAuthenticatedRead: true });
+    await act(async () => vi.waitFor(() => expect(f.readCredentials).toHaveLength(1)));
+    f.stateRef.current = f.other;
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(f.readCredentials).toHaveLength(1);
+    expect(f.stateRef.current).toBe(f.other);
+    expect(f.posts).toEqual([]);
+  });
+
   it('advances the save revision when the incoming snapshot is accepted and rendered', async () => {
     const f = await fixture();
     await f.release();

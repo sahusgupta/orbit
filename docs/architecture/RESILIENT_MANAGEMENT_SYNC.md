@@ -44,6 +44,8 @@ Polling adopts the complete canonical state corresponding to the writer revision
 
 Canonical checkpoint adoption rejects an unverified or older session revision before mutation. Accepting normalized renderer state invalidates both raw recording and movement observations and aligns their revision cursor; the next affected command must reload and review authoritative raw fields. A stale checkpoint or failed journal adoption must retain Main's recovery holds and the browser writer revision. This does not promise rollback of every staged in-memory session value after arbitrary storage failure.
 
+Authenticated browser polls pass the captured current account's access explicitly, including the first read before any save. The adapter rejects mismatched account context before requests or pending recovery work; credential renewal takes effect on the next poll. Conflict recovery uses the captured source account too. Credentials remain transient, and canonical acceptance retains its separate ownership and revision checks.
+
 | Action class | Bridge offline policy |
 | --- | --- |
 | Inspect loaded room/history; preserve a recovery copy | Available from explicitly non-authoritative cache. |

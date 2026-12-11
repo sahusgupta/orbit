@@ -122,9 +122,11 @@ export const useManagementPlayerUpdateSync = ({
       let projectedState: AppState | undefined;
       const ownsRead = () => stateRef.current === stateWhenLoadStarted || (projectedState !== undefined && stateRef.current === projectedState);
       try {
+        const access = stateWhenLoadStarted.settings.pilotAccess;
+        if (!access?.authorizationCode || getAccountKeyFromState(stateWhenLoadStarted) !== activeAccountKey) return;
         const record = await loadManagementStateFromLocalBridge(activeAccountKey, () =>
           !cancelled && !isManagementSavePending(activeAccountKey) && ownsRead(),
-          { deferRevisionAcceptance: true }
+          { deferRevisionAcceptance: true, access: { ...access } }
         );
         if (cancelled || isManagementSavePending(activeAccountKey) || stateRef.current !== stateWhenLoadStarted) return;
         if (record.status === 'missing') {

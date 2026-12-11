@@ -1,6 +1,7 @@
 import { chromium } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { managementCoreAccount, managementCoreKey, managementCoreApi } from './fixtures/management-core-api.mjs';
 
 const baseUrl = process.env.TABLE_MANAGER_URL || 'http://127.0.0.1:5173';
 const screenshotDirectory = process.env.ORBIT_SMOKE_SCREENSHOT_DIR;
@@ -8,7 +9,7 @@ const storageKey = 'table-manager-state-v1';
 
 const now = new Date().toISOString();
 const expiresAt = '2027-12-31';
-const accountKey = 'smoke-license';
+const accountKey = managementCoreAccount;
 const accountStorageKey = `${storageKey}:${accountKey}`;
 const authStorageKey = `${storageKey}:auth:${accountKey}`;
 
@@ -272,6 +273,15 @@ async function createSyntheticGovernmentIdImage(browser) {
     await imagePage.close();
   }
 }
+
+if (process.env.ORBIT_CORE_SMOKE_ISOLATED !== '1' || process.env.ORBIT_API_URL !== managementCoreApi
+  || process.env.VITE_ENABLE_FIREBASE_SYNC !== 'false' || baseUrl !== 'http://127.0.0.1:4175') throw new Error('Use the isolated management-core launcher.');
+const seeded = await fetch(`${managementCoreApi}/state`, {
+  method: 'POST', headers: { 'content-type': 'application/json', 'x-orbit-api-key': managementCoreKey,
+    'x-orbit-management-protocol': 'management-commands-v1' },
+  body: JSON.stringify({ state: seededState, expectedRevision: 0, mutationId: 'synthetic-management-core-seed' })
+});
+if (seeded.status !== 201 || (await seeded.json()).revision !== 1) throw new Error('Synthetic canonical state was not seeded with create-only CAS.');
 
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage();
