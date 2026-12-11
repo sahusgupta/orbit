@@ -14,6 +14,32 @@ vi.mock('../../../app/persistence/browserStateRepository', () => ({ saveBrowserM
 afterEach(() => vi.clearAllMocks());
 
 describe('management startup tenant ordering', () => {
+  it.each([
+    { authoritative: false, pending: false, notify: true },
+    { authoritative: false, pending: true, notify: false },
+    { authoritative: true, pending: false, notify: false }
+  ])('marks only the labelled non-pending offline cache after setting its exact status ($authoritative/$pending)', async (record) => {
+    let current = structuredClone(seedState); const cached = { ...structuredClone(seedState), scriptTemplates: ['Cached room'] };
+    mocks.load.mockResolvedValue({ ...record, state: cached, schemaVersion: 3, savedAt: '2026-11-04' });
+    mocks.signIn.mockResolvedValue(true);
+    let latestStatus: unknown;
+    const status = vi.fn((next: unknown) => { latestStatus = next; });
+    const offline = vi.fn((next: AppState, notice: unknown) => { expect(next).toBe(current); expect(notice).toBe(latestStatus); });
+    const root = createRoot(document.createElement('div'));
+    function Harness() {
+      useManagementStartupSync({ getCurrentState: () => current, hasAuthenticated: false,
+        setState: (next) => { current = typeof next === 'function' ? next(current) : next; }, setHasAuthenticated: vi.fn(),
+        setSaveStatus: status, clearUndo: vi.fn(), onOfflineCacheLoaded: offline });
+      return null;
+    }
+    try {
+      await act(async () => root.render(<Harness />));
+      expect(status).toHaveBeenCalledOnce();
+      expect(offline).toHaveBeenCalledTimes(record.notify ? 1 : 0);
+      if (record.notify) expect(latestStatus).toEqual({ state: 'error', message: 'Offline cache loaded; server reconciliation required' });
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it.each([false, true])('applies async sign-in only while the original state remains current (account changed=%s)', async (changed) => {
     let current = structuredClone(seedState);
     const pending = { ...structuredClone(seedState), scriptTemplates: ['Retained local intent'] };

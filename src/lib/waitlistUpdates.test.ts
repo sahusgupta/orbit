@@ -339,15 +339,19 @@ describe('waitlist interest patching', () => {
     inspectorSession.connect();
 
     await act(async () => {
+      // The floor dialog loads independently from the application entrypoint.
+      await import('../components/FloorWaitlist');
       await import('../main');
     });
 
     const waitlistButton = document.querySelector<HTMLButtonElement>('.waitlist-icon-trigger');
     if (!waitlistButton) throw new Error('Expected the floor waitlist trigger');
     await act(async () => waitlistButton.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await vi.waitFor(() => expect(document.querySelector('.waitlist-arrive-button')).not.toBeNull());
   });
 
   beforeEach(() => {
+    vi.setSystemTime(new Date(now));
     vi.mocked(window.prompt).mockClear();
     vi.mocked(window.prompt).mockReturnValue('');
   });

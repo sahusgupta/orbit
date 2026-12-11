@@ -6,6 +6,8 @@ const mainSource = readFileSync(fileURLToPath(new URL('../main.tsx', import.meta
   .replace(/\r\n/g, '\n');
 const floorViewSource = readFileSync(fileURLToPath(new URL('../components/FloorView.tsx', import.meta.url)), 'utf8')
   .replace(/\r\n/g, '\n');
+const ledgerDialogSource = readFileSync(fileURLToPath(new URL('../components/TableLedgerDialog.tsx', import.meta.url)), 'utf8')
+  .replace(/\r\n/g, '\n');
 const loadingStyles = readFileSync(fileURLToPath(new URL('../styles/190-accessibility.css', import.meta.url)), 'utf8')
   .replace(/\r\n/g, '\n');
 
@@ -49,10 +51,17 @@ describe('management route loading boundary', () => {
 
   it('defers the modal-only buy-in ledger without deferring the default floor', () => {
     expect(mainSource).toContain(
-      "const TableBuyInLedger = React.lazy(() => import('./features/floor/TableBuyInLedger'));"
+      "const TableLedgerDialog = React.lazy(() => import('./components/TableLedgerDialog'));"
+    );
+    expect(mainSource).not.toMatch(/import\s+TableLedgerDialog\s+from/);
+    expect(mainSource).toContain('Opening buy-in ledger…');
+    expect(mainSource).toContain("import FloorView from './components/FloorView';");
+    expect(ledgerDialogSource).toContain(
+      "const TableBuyInLedger = React.lazy(() => import('../features/floor/TableBuyInLedger'));"
     );
     expect(mainSource).not.toMatch(/import\s+TableBuyInLedger\s+from/);
-    expect(mainSource).toContain(
+    expect(ledgerDialogSource).not.toMatch(/import\s+TableBuyInLedger\s+from/);
+    expect(ledgerDialogSource).toContain(
       '<React.Suspense fallback={<div className="cash-ledger-empty" aria-busy="true">Loading ledger...</div>}>'
     );
   });

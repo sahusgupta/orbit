@@ -150,10 +150,23 @@ function createAdminFirestoreStore() {
   const database = admin.firestore(getAdminApp({ allowCredentialsFile: true }));
   const reference = (documentPath) => database.doc(validateDocumentPath(documentPath));
   const collection = (collectionPath) => database.collection(validateCollectionPath(collectionPath));
+  const buildQuery = (collectionPath, options = {}) => {
+    /** @type {import('firebase-admin/firestore').Query} */
+    let query = collection(collectionPath);
+    for (const filter of options.filters || []) query = query.where(firestoreField(admin, filter.field), filter.op, filter.value);
+    const orders = options.orders?.length ? options.orders : [{ field: '__name__', direction: 'asc' }];
+    for (const order of orders) query = query.orderBy(firestoreField(admin, order.field), order.direction || 'asc');
+    if (options.startAfter?.length) query = query.startAfter(...options.startAfter);
+    return query.limit(Math.max(Number(options.limit || 100), 1));
+  };
   const wrapTransaction = (transaction) => ({
     async getDocument(documentPath) {
       const snapshot = await transaction.get(reference(documentPath));
       return snapshot.exists ? snapshot.data() : null;
+    },
+    async queryCollection(collectionPath, options = {}) {
+      const snapshot = await transaction.get(buildQuery(collectionPath, options));
+      return snapshot.docs.map((document) => ({ id: document.id, data: document.data() }));
     },
     setDocument(documentPath, value, options = {}) {
       transaction.set(reference(documentPath), normalizeFirestoreValue(value), options);
@@ -187,14 +200,7 @@ function createAdminFirestoreStore() {
       await reference(documentPath).delete();
     },
     async queryCollection(collectionPath, options = {}) {
-      /** @type {import('firebase-admin/firestore').Query} */
-      let query = collection(collectionPath);
-      for (const filter of options.filters || []) query = query.where(firestoreField(admin, filter.field), filter.op, filter.value);
-      const orders = options.orders?.length ? options.orders : [{ field: '__name__', direction: 'asc' }];
-      for (const order of orders) query = query.orderBy(firestoreField(admin, order.field), order.direction || 'asc');
-      if (options.startAfter?.length) query = query.startAfter(...options.startAfter);
-      query = query.limit(Math.max(Number(options.limit || 100), 1));
-      const snapshot = await query.get();
+      const snapshot = await buildQuery(collectionPath, options).get();
       return snapshot.docs.map((document) => ({ id: document.id, data: document.data() }));
     },
     async countCollection(collectionPath, filters = []) {

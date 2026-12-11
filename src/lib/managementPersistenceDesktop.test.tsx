@@ -1,12 +1,13 @@
 /**
  * @vitest-environment jsdom
  */
-import React, { act, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import React, { act, type ComponentProps, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { seedState } from '../domain/state';
 import type { AppState, PersistedStateRecord, PlayerProfile } from '../domain/types';
 import { createHash, webcrypto } from 'node:crypto';
+type PickerProps = ComponentProps<typeof import('../components/SeatPickerDialog').default>;
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean;
@@ -16,6 +17,14 @@ const harness = vi.hoisted(() => ({
   appComponent: undefined as unknown,
   cloudError: false,
   cloudResult: null as unknown,
+  commandMode: false,
+  commandReady: false,
+  commandAdmissionReady: false,
+  commandAdmissionPending: false,
+  commandCurrent: true,
+  commandProjection: vi.fn<(state: AppState) => void>(),
+  commandViewMode: 'active' as 'active' | 'loading',
+  commandAcceptCheckpoint: vi.fn(async (_state: AppState, _revision?: number) => undefined),
   desktopLoadCalls: 0,
   desktopLoadMarkers: [] as string[],
   desktopLoadResult: null as unknown,
@@ -27,6 +36,7 @@ const harness = vi.hoisted(() => ({
   desktopSaveStates: [] as AppState[],
   fetchCalls: [] as string[],
   floorProps: undefined as unknown,
+  pickerProps: undefined as PickerProps | undefined,
   latestState: undefined as unknown,
   loadCloudCalls: [] as string[],
   loadForAccountCalls: [] as unknown[],
@@ -103,6 +113,33 @@ vi.mock('../components/FloorView', () => ({
     return props.seatPickerModal ?? null;
   }
 }));
+vi.mock('../components/SeatPickerDialog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../components/SeatPickerDialog')>();
+  return { ...actual, default: (props: PickerProps) => { harness.pickerProps = props; return <actual.default {...props} />; } };
+});
+vi.mock('../application/management/sync/useManagementCommands', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../application/management/sync/useManagementCommands')>();
+  return { ...actual, useManagementCommands: (options: Parameters<typeof actual.useManagementCommands>[0]) => {
+    const result = actual.useManagementCommands(options);
+    if (!harness.commandMode) return result;
+    harness.commandProjection.mockImplementation(options.onState);
+    const session = {
+      getView: () => ({ mode: harness.commandViewMode }),
+      acceptCheckpoint: harness.commandAcceptCheckpoint,
+      snapshotFinished: async (pending: boolean) => { harness.commandViewMode = pending ? 'loading' : 'active'; },
+      getCanonicalState: options.getState,
+      getPreservationContext: () => ({ expectedRevision: 1 }),
+      beforePreserve: async () => undefined,
+      canConfirmStartupState: () => harness.commandCurrent && harness.commandAdmissionReady
+        && !harness.commandAdmissionPending && !options.snapshotPending()
+    };
+    return { ...result, enabled: true, mode: harness.commandViewMode, getSession: () => session,
+      label: 'Room updates confirmed', status: { ready: harness.commandReady, pendingCount: 0, queueBytes: 0,
+        capacityWarning: false, oldestPendingAgeMs: 0, authRequired: false, conflicts: [], operations: [],
+        publicationDelayed: false, publicationStatus: 'published', revision: 2 },
+      getSnapshotContext: () => ({ expectedRevision: 1 }) };
+  } };
+});
 vi.mock('./firebaseConfig', () => ({ rendererFirebaseSyncEnabled: true }));
 vi.mock('./firebaseClubSync', () => ({
   loadClubStateFromFirebase: vi.fn(async (accountKey: string) => {
@@ -210,12 +247,16 @@ const invokeFloor = async (name: string, ...args: unknown[]) => {
   const callback: unknown = Reflect.get(harness.floorProps, name);
   if (typeof callback !== 'function') throw new Error(`Expected ${name}`);
   let result: unknown;
-  await act(async () => { result = await Reflect.apply(callback, undefined, args); });
+  await act(async () => {
+    result = await Reflect.apply(callback, undefined, args);
+    if (name === 'openSeatPicker') await import('../components/SeatPickerDialog');
+  });
   return result;
 };
 
 describe('management desktop authoritative API persistence orchestration', () => {
   beforeAll(async () => {
+    await import('../components/SeatPickerDialog');
     vi.useFakeTimers();
     vi.setSystemTime(new Date(now));
     window.location.hash = '#floor';
@@ -411,6 +452,89 @@ describe('management desktop authoritative API persistence orchestration', () =>
     if (typeof setter !== 'function') throw new Error('Missing state setter');
     await act(async () => { Reflect.apply(setter, undefined, [state]); });
   };
+
+  const shellSaveState = () => {
+    if (typeof harness.shellProps !== 'object' || harness.shellProps === null) throw new Error('Expected current shell status.');
+    return Reflect.get(harness.shellProps, 'saveState');
+  };
+  const startOfflineCommandRecovery = async (pending = false, cached = tableState()) => {
+    harness.commandMode = true; harness.commandReady = false; harness.commandAdmissionReady = false;
+    harness.commandAdmissionPending = false; harness.commandCurrent = true;
+    harness.desktopLoadResult = { schemaVersion: 5, savedAt: now, state: cached, authoritative: false, pending, revision: 1 };
+    harness.desktopPollError = true; harness.desktopPollResult = null;
+    await remount(cached); expect(shellSaveState()).toBe('error');
+  };
+  const finishOfflineCommandRecovery = () => {
+    harness.commandMode = false; harness.commandReady = false; harness.commandAdmissionReady = false;
+    harness.commandAdmissionPending = false; harness.commandCurrent = true; harness.desktopPollError = false;
+  };
+
+  it('clears only the original offline-cache notice after current canonical command recovery, never from ACK or provisional state', async () => {
+    try {
+      await startOfflineCommandRecovery(); const cached = getState(); const saves = harness.desktopSaveStates.length;
+      expect(document.body.textContent).toContain('Offline cache loaded; server reconciliation required');
+      harness.commandAdmissionReady = true;
+      await act(async () => harness.commandProjection({ ...cached, scriptTemplates: ['Provisional command overlay'] }));
+      expect(shellSaveState()).toBe('error');
+      const acknowledgement = harness.saveStatusCallback;
+      if (!acknowledgement) throw new Error('Expected the desktop save-status subscription.');
+      await act(async () => acknowledgement({ accountKey, sourceHash: '0'.repeat(64), ok: true, pending: false, revision: 2, publication: { status: 'published' } }));
+      expect(shellSaveState()).toBe('error');
+      harness.commandReady = true; harness.commandAdmissionPending = true;
+      await replaceState({ ...getState() }); expect(shellSaveState()).toBe('error');
+      harness.commandAdmissionPending = false; harness.commandCurrent = false;
+      await replaceState({ ...getState() }); expect(shellSaveState()).toBe('error');
+      harness.commandCurrent = true;
+      await act(async () => harness.commandProjection(cached));
+      expect(shellSaveState()).toBe('saved');
+      expect(document.body.textContent).not.toContain('Offline cache loaded; server reconciliation required');
+      expect(harness.desktopSaveStates).toHaveLength(saves);
+    } finally { finishOfflineCommandRecovery(); }
+  });
+
+  it.each(['tenant', 'principal'] as const)('invalidates the startup notice across a %s generation change, even after returning to the old room', async (change) => {
+    try {
+      await startOfflineCommandRecovery(); const original = getState(); const login = original.settings.accountLogin;
+      if (!login) throw new Error('Expected the synthetic principal.');
+      const changed = change === 'tenant' ? { ...original, settings: { ...original.settings,
+        pilotAccess: { ...access, licenseId: 'different-room' } } } : { ...original, settings: { ...original.settings,
+          accountLogin: { ...login, username: 'different@example.test' } } };
+      await replaceState(changed); await replaceState(original);
+      harness.commandReady = true; harness.commandAdmissionReady = true;
+      await replaceState({ ...original }); expect(shellSaveState()).toBe('error');
+      expect(document.body.textContent).toContain('Offline cache loaded; server reconciliation required');
+    } finally { finishOfflineCommandRecovery(); }
+  });
+
+  it('does not replace a newer preflight error with a startup recovery success', async () => {
+    const cached = tableState(); cached.profiles[0].notes = 'x'.repeat(2_000_100);
+    cached.playerSessions = [{ id: 'active-player', profileId: cached.profiles[0].id, playerName: cached.profiles[0].name,
+      gameId: cached.games[0].id, tableId: cached.sessions[0].id, seatedAt: now, timePurchasedMinutes: 30,
+      timeRemainingMinutes: 30, timeFeeEnabled: true, lastTimeTickAt: now }];
+    try {
+      await startOfflineCommandRecovery(false, cached);
+      const saves = harness.desktopSaveStates.length;
+      expect(await invokeFloor('addPlayerTime', getState().playerSessions[0], 30)).toMatchObject({ status: 'preflight-rejected' });
+      expect(document.body.textContent).not.toContain('Offline cache loaded; server reconciliation required');
+      harness.commandReady = true; harness.commandAdmissionReady = true;
+      await replaceState({ ...getState() }); expect(shellSaveState()).toBe('error');
+      expect(harness.desktopSaveStates).toHaveLength(saves);
+    } finally { finishOfflineCommandRecovery(); }
+  });
+
+  it('retains a pending-snapshot startup error after unrelated command readiness', async () => {
+    try {
+      await startOfflineCommandRecovery(true);
+      harness.commandReady = true; harness.commandAdmissionReady = true;
+      await replaceState({ ...getState() }); expect(shellSaveState()).toBe('error');
+      expect(document.body.textContent).toContain('Pending locally; server confirmation required');
+    } finally {
+      harness.desktopPollResult = { schemaVersion: 5, savedAt: now, state: getState(), authoritative: true, pending: false, revision: 2 };
+      harness.desktopPollError = false;
+      await advance(3000);
+      finishOfflineCommandRecovery();
+    }
+  });
   const pad = (state: AppState, bytes: number) => {
     const next = structuredClone(state);
     next.profiles[0].notes = '';
@@ -418,6 +542,7 @@ describe('management desktop authoritative API persistence orchestration', () =>
     return next;
   };
   const mountTable = async () => {
+    harness.pickerProps = undefined;
     harness.desktopSaveResult = undefined;
     harness.desktopLoadResult = null;
     harness.desktopPollResult = null;
@@ -534,23 +659,27 @@ describe('management desktop authoritative API persistence orchestration', () =>
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
       await act(async () => { setter.call(input, 'Typed Synthetic'); input.dispatchEvent(new Event('input', { bubbles: true })); });
     }
-    const pending: unknown[] = [Reflect.get(harness.floorProps as object, 'seatPickerModal')];
-    let callback: unknown;
-    while (pending.length) {
-      const item = pending.pop();
-      if (Array.isArray(item)) { pending.push(...item); continue; }
-      if (!item || typeof item !== 'object') continue;
-      const props: unknown = Reflect.get(item, 'props');
-      if (props && typeof props === 'object') {
-        if (Reflect.get(props, 'className') === 'seat-picker-card') { callback = Reflect.get(props, 'onClick'); break; }
-        const children: unknown = Reflect.get(props, 'children');
-        pending.push(...(Array.isArray(children) ? children : [children]));
-      }
-      const children: unknown = Reflect.get(item, 'children');
-      pending.push(...(Array.isArray(children) ? children : [children]));
-    }
-    if (typeof callback !== 'function') throw new Error('Missing captured picker action');
+    // Capture the real Root callback at the extracted child's boundary, keeping
+    // its original picker/profile inputs while the authoritative state changes.
+    const captured = harness.pickerProps;
+    if (!captured) throw new Error('Missing captured picker action');
+    const picker = captured.seatPicker;
+    const initialBuyIn = picker.initialBuyIn.trim() ? Number(picker.initialBuyIn) : undefined;
     const stateA = getState();
+    const selectedProfile = stateA.profiles[0];
+    const selectedTable = stateA.sessions.find((session) => session.id === picker.sessionId);
+    if (!selectedTable) throw new Error('Missing original picker table');
+    if (kind === 'profile') {
+      const candidate = Array.from(document.querySelectorAll<HTMLButtonElement>('.seat-picker-card'))
+        .find((button) => button.textContent?.includes(selectedProfile.name));
+      expect(candidate).toBeDefined();
+    }
+    const callback = () => {
+      if (kind === 'profile') {
+        return captured.seatProfileAtTable(selectedTable, picker.seatNumber, selectedProfile, Number(picker.timeMinutes), initialBuyIn);
+      }
+      return captured.seatTypedNameAtTable(selectedTable, picker.seatNumber, picker.search.trim(), Number(picker.timeMinutes), initialBuyIn);
+    };
     const stateB = { ...stateA, profiles: [{ ...stateA.profiles[0], notes: 'server-B-picker' }], tableEvents: [{ id: 'picker-event-B', type: 'Started' as const, gameId: 'game-desktop', tableId: 'table-test', timestamp: now, playerCount: 0 }] };
     harness.desktopPollResult = { schemaVersion: 4, savedAt: now, authoritative: true, revision: 2, state: stateB };
     await advance(3000);
@@ -604,6 +733,43 @@ describe('management desktop authoritative API persistence orchestration', () =>
       harness.desktopPollResult = { schemaVersion: 5, savedAt: now, state: provisional, authoritative: true, revision: 2 };
       await advance(3000);
     } finally {
+      harness.desktopSaveResult = undefined;
+      vi.unstubAllGlobals();
+    }
+  });
+  it('keeps command-mode recovery polling after a matching background ACK until its canonical checkpoint commits locally', async () => {
+    harness.commandMode = true;
+    harness.commandViewMode = 'active';
+    harness.commandAcceptCheckpoint.mockClear();
+    vi.stubGlobal('crypto', webcrypto);
+    try {
+      await mountTable();
+      harness.desktopSaveResult = { ok: false, pending: true, error: 'Synthetic disconnected API' };
+      expect(await invokeFloor('seatInterestAtTable', getState().interests[0], 'table-test', 1)).toMatchObject({ pending: true });
+      const provisional = getState();
+      const confirmation = { accountKey, sourceHash: createHash('sha256').update(JSON.stringify(provisional)).digest('hex'),
+        ok: true, pending: false, revision: 2, publication: { status: 'pending' } };
+      await act(async () => { harness.saveStatusCallback?.(confirmation); await webcrypto.subtle.digest('SHA-256', new Uint8Array()); });
+      await flush();
+      expect(Reflect.get(harness.shellProps as object, 'saveState')).toBe('saving');
+      expect(await invokeFloor('addPlayerTime', provisional.playerSessions[0], 30)).toMatchObject({ status: 'busy' });
+      const canonical = { ...provisional, profiles: [{ ...provisional.profiles[0], notes: 'verified canonical room' }] };
+      harness.desktopPollResult = { schemaVersion: 5, savedAt: now, state: canonical, authoritative: true, revision: 2 };
+      harness.commandAcceptCheckpoint.mockRejectedValueOnce(new Error('Synthetic journal quota failure'));
+      await advance(3000);
+      expect(harness.commandAcceptCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ profiles: canonical.profiles }), 2);
+      expect(getState()).toBe(provisional);
+      expect(Reflect.get(harness.shellProps as object, 'saveState')).not.toBe('saved');
+      expect(await invokeFloor('addPlayerTime', provisional.playerSessions[0], 30)).toMatchObject({ status: 'busy' });
+      await advance(3000);
+      expect(harness.commandAcceptCheckpoint).toHaveBeenCalledTimes(2);
+      expect(getState().profiles[0].notes).toBe('verified canonical room');
+      expect(Reflect.get(harness.shellProps as object, 'saveState')).toBe('saved');
+      harness.desktopSaveResult = undefined;
+      expect(await invokeFloor('addPlayerTime', getState().playerSessions[0], 30)).toMatchObject({ ok: true });
+    } finally {
+      harness.commandMode = false;
+      harness.commandViewMode = 'active';
       harness.desktopSaveResult = undefined;
       vi.unstubAllGlobals();
     }

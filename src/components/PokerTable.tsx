@@ -19,6 +19,7 @@ export interface Player {
   totalHours?: string;
   buyInTotal?: number;
   recentBuyIns?: { id: string; label: string }[];
+  recordingPending?: boolean;
 }
 
 export type PokerTableRevenueEstimate = {
@@ -50,9 +51,9 @@ export interface PokerTableProps {
   onUseSavedTime?: (playerId: string, minutes: number) => MutationActionCallbackResult;
   onAddBuyIn?: (playerId: string, amount: number, note: string) => MutationActionCallbackResult;
   onRemovePlayer?: (playerId: string) => void;
-  onChangeSeat?: (playerId: string, seatNumber: number) => void;
+  onChangeSeat?: (playerId: string, seatNumber: number) => MutationActionCallbackResult;
   moveTargets?: { id: string; label: string; openSeats: number }[];
-  onMovePlayer?: (playerId: string, targetTableId: string) => void;
+  onMovePlayer?: (playerId: string, targetTableId: string) => MutationActionCallbackResult;
   revenueEstimate?: PokerTableRevenueEstimate;
   dealerControl?: PokerTableDealerControl;
 }
@@ -74,10 +75,10 @@ interface PlayerCardProps {
   onUseSavedTime?: (playerId: string, minutes: number) => MutationActionCallbackResult;
   onAddBuyIn?: (playerId: string, amount: number, note: string) => MutationActionCallbackResult;
   onRemovePlayer?: (playerId: string) => void;
-  onChangeSeat?: (playerId: string, seatNumber: number) => void;
+  onChangeSeat?: (playerId: string, seatNumber: number) => MutationActionCallbackResult;
   seatOptions: number[];
   moveTargets?: { id: string; label: string; openSeats: number }[];
-  onMovePlayer?: (playerId: string, targetTableId: string) => void;
+  onMovePlayer?: (playerId: string, targetTableId: string) => MutationActionCallbackResult;
 }
 
 const formatDuration = (seconds: number) => {
@@ -120,8 +121,12 @@ function PlayerCard({
   const [deductReason, setDeductReason] = useState('Time added by mistake');
   const [buyInAmount, setBuyInAmount] = useState('');
   const [buyInNote, setBuyInNote] = useState('');
+  const [moveTargetId, setMoveTargetId] = useState('');
   const [activeAction, setActiveAction] = useState<PlayerAction>(null);
   const [actionMessage, setActionMessage] = useState('');
+  const actionPendingRef = useRef(false);
+  const [actionPending, setActionPending] = useState(false);
+  const pending = actionPending || Boolean(player.recordingPending);
   const cardRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const suppressClickRef = useRef(false);
@@ -165,12 +170,13 @@ function PlayerCard({
   }, [isOpen, onClose]);
 
   useEffect(() => {
-    if (isOpen) return;
+    if (isOpen || actionPendingRef.current || player.recordingPending) return;
     setActiveAction(null);
     setCustomMinutes('');
     setCustomDeductMinutes('');
     setBuyInAmount('');
     setBuyInNote('');
+    setMoveTargetId('');
     setActionMessage('');
   }, [isOpen]);
 
@@ -195,10 +201,8 @@ function PlayerCard({
     seat.x < 24 ? 'align-left' : seat.x > 76 ? 'align-right' : 'align-center'
   ].join(' ');
   const seatEdgeClass = seat.y < 34 ? 'edge-top' : seat.y > 66 ? 'edge-bottom' : seat.x < 50 ? 'edge-left' : 'edge-right';
-  const actionPendingRef = useRef(false);
-  const [actionPending, setActionPending] = useState(false);
-  const runSavedAction = (invoke: () => MutationActionCallbackResult, success: string, accepted: () => void) => {
-    if (actionPendingRef.current) return;
+  const runSavedAction = (invoke: () => MutationActionCallbackResult, success: string, accepted: (isCurrent?: () => boolean) => void) => {
+    if (actionPendingRef.current || player.recordingPending) return;
     actionPendingRef.current = true;
     setActionPending(true);
     setActionMessage('Saving to server…');
@@ -207,11 +211,13 @@ function PlayerCard({
       setActionPending(false);
       const error = mutationActionError(result);
       if (error) { setActionMessage(error); return; }
-      accepted();
-      setActiveAction(null);
-      setActionMessage(result && typeof result === 'object' && result.ok && result.cloud !== 'published'
+      const isCurrent = result && typeof result === 'object' && result.ok ? result.isCurrent : undefined;
+      accepted(isCurrent);
+      setActiveAction((current) => isCurrent?.() === false ? current : null);
+      const message = result && typeof result === 'object' && result.ok && result.cloud !== 'published'
         ? success + (result.cloud === 'failed' ? ' Server saved; player projection failed and will retry.' : ' Server saved; player projection pending.')
-        : success);
+        : success;
+      setActionMessage((current) => isCurrent?.() === false ? current : message);
     };
     const failed = () => finish({ ok: false, status: 'save-failed', error: 'This action could not be saved. Check the server connection before retrying.' });
     try {
@@ -221,7 +227,7 @@ function PlayerCard({
     } catch { failed(); }
   };
   const addTime = (minutes: number) => {
-    runSavedAction(() => onAddTime ? onAddTime(player.id, minutes) : false, `${minutes} minutes added.`, () => setCustomMinutes(''));
+    runSavedAction(() => onAddTime ? onAddTime(player.id, minutes) : false, `${minutes} minutes added.`, (isCurrent) => setCustomMinutes((current) => isCurrent?.() === false ? current : ''));
   };
   const addCustomTime = () => {
     const minutes = Number(customMinutes);
@@ -257,9 +263,12 @@ function PlayerCard({
       setActionMessage('Enter a buy-in amount greater than zero.');
       return;
     }
-    runSavedAction(() => onAddBuyIn ? onAddBuyIn(player.id, amount, buyInNote.trim()) : false, `$${amount.toLocaleString()} buy-in recorded.`, () => { setBuyInAmount(''); setBuyInNote(''); });
+    runSavedAction(() => onAddBuyIn ? onAddBuyIn(player.id, amount, buyInNote.trim()) : false, `$${amount.toLocaleString()} buy-in recorded.`, (isCurrent) => {
+      setBuyInAmount((current) => isCurrent?.() === false ? current : ''); setBuyInNote((current) => isCurrent?.() === false ? current : '');
+    });
   };
   const selectAction = (action: Exclude<PlayerAction, null>) => {
+    if (pending) return;
     setActiveAction((current) => current === action ? null : action);
     setActionMessage('');
     if (action === 'time' || action === 'deduct-time') {
@@ -273,6 +282,9 @@ function PlayerCard({
   const hasTimeAction = Boolean(showTimeRemaining && (onAddTime || onDeductTime || onPauseAndSaveTime || onUseSavedTime));
   const hasBuyInAction = Boolean(onAddBuyIn);
   const hasPlayerActions = hasTimeAction || hasBuyInAction;
+  const actionFeedback = player.recordingPending ? <p className="poker-seat-action-feedback" role="status">Pending server confirmation. Review the original operation in Pending work.</p> : actionMessage ? (
+    <p className="poker-seat-action-feedback" role={actionMessage.startsWith('Enter ') ? 'alert' : 'status'}>{actionMessage}</p>
+  ) : null;
 
   return (
     <div ref={cardRef} className={`poker-seat-card ${seatEdgeClass} ${isOpen ? 'open' : ''} ${isDense ? 'dense' : ''} ${isDragging ? 'dragging' : ''}`} style={{ left: `${seat.x}%`, top: `${seat.y}%` }}>
@@ -280,7 +292,7 @@ function PlayerCard({
         ref={triggerRef}
         className={`poker-seat-card-inner ${isOpen ? 'open' : ''}`}
         type="button"
-        draggable
+        draggable={!pending}
         aria-controls={menuId}
         aria-describedby={timerDescriptionId}
         aria-expanded={isOpen}
@@ -290,6 +302,7 @@ function PlayerCard({
           if (!suppressClickRef.current) onToggle();
         }}
         onDragStart={(event) => {
+          if (pending) { event.preventDefault(); return; }
           suppressClickRef.current = true;
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('text/plain', player.id);
@@ -324,6 +337,7 @@ function PlayerCard({
           id={menuId}
           onClick={(event) => event.stopPropagation()}
           role="region"
+          aria-busy={pending}
         >
           <div className="poker-seat-menu-header">
             <div>
@@ -359,9 +373,17 @@ function PlayerCard({
                 <div className="poker-seat-menu-row seat-number-row">
                   <label htmlFor={`change-seat-${player.id}`}>Seat</label>
                   <select
+                    disabled={pending}
                     id={`change-seat-${player.id}`}
                     value={player.seatNumber ?? position + 1}
-                    onChange={(event) => onChangeSeat?.(player.id, Number(event.target.value))}
+                    onChange={(event) => {
+                      const seatNumber = Number(event.target.value);
+                      runSavedAction(() => {
+                        if (!onChangeSeat) return false;
+                        const result = onChangeSeat(player.id, seatNumber);
+                        return result === undefined ? true : result;
+                      }, '', () => undefined);
+                    }}
                   >
                     {seatOptions.map((seatNumber) => (
                       <option key={seatNumber} value={seatNumber}>
@@ -374,13 +396,21 @@ function PlayerCard({
                   <div className="poker-seat-menu-row move-player-row">
                     <label htmlFor={`move-player-${player.id}`}>Move to table</label>
                     <select
+                      disabled={pending}
                       id={`move-player-${player.id}`}
-                      defaultValue=""
+                      value={moveTargetId}
                       onChange={(event) => {
                         const targetTableId = event.target.value;
                         if (!targetTableId) return;
-                        onMovePlayer?.(player.id, targetTableId);
-                        onClose();
+                        setMoveTargetId(targetTableId);
+                        runSavedAction(() => {
+                          if (!onMovePlayer) return false;
+                          const result = onMovePlayer(player.id, targetTableId);
+                          return result === undefined ? true : result;
+                        }, '', (isCurrent) => {
+                          setMoveTargetId((current) => isCurrent?.() === false ? current : '');
+                          if (isCurrent?.() !== false) onClose();
+                        });
                       }}
                     >
                       <option value="">Choose table...</option>
@@ -394,12 +424,14 @@ function PlayerCard({
                 ) : null}
               </section>
             ) : null}
+            {!hasPlayerActions ? actionFeedback : null}
             {hasPlayerActions ? (
               <section className="poker-seat-menu-section poker-seat-actions" aria-labelledby={actionsHeadingId}>
                 <h4 className="poker-seat-menu-section-title" id={actionsHeadingId}>Player actions</h4>
                 <div className="poker-seat-action-picker" role="group" aria-label={`Choose an action for ${player.name}`}>
                   {showTimeRemaining && onAddTime ? (
                     <button
+                      disabled={pending}
                       aria-label={`${activeAction === 'time' ? 'Hide' : 'Show'} add time controls for ${player.name}`}
                       aria-controls={timePanelId}
                       aria-pressed={activeAction === 'time'}
@@ -412,6 +444,7 @@ function PlayerCard({
                   ) : null}
                   {showTimeRemaining && onDeductTime ? (
                     <button
+                      disabled={pending}
                       aria-label={`${activeAction === 'deduct-time' ? 'Hide' : 'Show'} deduct time controls for ${player.name}`}
                       aria-controls={deductTimePanelId}
                       aria-pressed={activeAction === 'deduct-time'}
@@ -423,17 +456,18 @@ function PlayerCard({
                     </button>
                   ) : null}
                   {showTimeRemaining && onPauseAndSaveTime && timeRemainingSeconds > 0 ? (
-                    <button className="poker-seat-action-choice" onClick={pauseAndSaveTime} type="button">
+                    <button disabled={pending} className="poker-seat-action-choice" onClick={pauseAndSaveTime} type="button">
                       <Pause size={15} /> Pause &amp; save
                     </button>
                   ) : null}
                   {showTimeRemaining && onUseSavedTime && (player.savedTimeCreditMinutes ?? 0) > 0 ? (
-                    <button className="poker-seat-action-choice" onClick={useSavedTime} type="button">
+                    <button disabled={pending} className="poker-seat-action-choice" onClick={useSavedTime} type="button">
                       <Play size={15} /> Use saved time
                     </button>
                   ) : null}
                   {hasBuyInAction ? (
                     <button
+                      disabled={pending}
                       aria-label={`${activeAction === 'buy-in' ? 'Hide' : 'Show'} buy-in form for ${player.name}`}
                       aria-controls={buyInPanelId}
                       aria-pressed={activeAction === 'buy-in'}
@@ -445,25 +479,19 @@ function PlayerCard({
                     </button>
                   ) : null}
                 </div>
-                {actionMessage ? (
-                  <p
-                    className="poker-seat-action-feedback"
-                    role={actionMessage.startsWith('Enter ') ? 'alert' : 'status'}
-                  >
-                    {actionMessage}
-                  </p>
-                ) : null}
+                {actionFeedback}
                 {activeAction === 'time' && showTimeRemaining && onAddTime ? (
                   <div className="poker-seat-action-panel time-action-panel" id={timePanelId}>
                     <strong>Add time</strong>
                     <div className="poker-seat-time-actions">
-                      <button className="mini-button" type="button" disabled={actionPending} onClick={() => addTime(30)}>+30 min</button>
-                      <button className="mini-button" type="button" disabled={actionPending} onClick={() => addTime(60)}>+60 min</button>
+                      <button className="mini-button" type="button" disabled={pending} onClick={() => addTime(30)}>+30 min</button>
+                      <button className="mini-button" type="button" disabled={pending} onClick={() => addTime(60)}>+60 min</button>
                     </div>
                     <label className="poker-seat-field" htmlFor={customMinutesId}>
                       <span>Custom minutes</span>
                       <input
                         id={customMinutesId}
+                        disabled={pending}
                         value={customMinutes}
                         onChange={(event) => setCustomMinutes(event.target.value)}
                         min="1"
@@ -471,7 +499,7 @@ function PlayerCard({
                         type="number"
                       />
                     </label>
-                    <button className="secondary-button poker-seat-submit-action" type="button" onClick={addCustomTime}>
+                    <button disabled={pending} className="secondary-button poker-seat-submit-action" type="button" onClick={addCustomTime}>
                       Add custom time
                     </button>
                   </div>
@@ -481,17 +509,18 @@ function PlayerCard({
                     <strong>Deduct mistaken time</strong>
                     <label className="poker-seat-field">
                       <span>Correction reason</span>
-                      <input value={deductReason} onChange={(event) => setDeductReason(event.target.value)} required disabled={actionPending} />
+                      <input value={deductReason} onChange={(event) => setDeductReason(event.target.value)} required disabled={pending} />
                     </label>
                     <div className="poker-seat-time-actions">
-                      <button className="mini-button" type="button" disabled={actionPending} onClick={() => deductTime(15)}>-15 min</button>
-                      <button className="mini-button" type="button" disabled={actionPending} onClick={() => deductTime(30)}>-30 min</button>
-                      <button className="mini-button" type="button" disabled={actionPending} onClick={() => deductTime(60)}>-60 min</button>
+                      <button className="mini-button" type="button" disabled={pending} onClick={() => deductTime(15)}>-15 min</button>
+                      <button className="mini-button" type="button" disabled={pending} onClick={() => deductTime(30)}>-30 min</button>
+                      <button className="mini-button" type="button" disabled={pending} onClick={() => deductTime(60)}>-60 min</button>
                     </div>
                     <label className="poker-seat-field" htmlFor={customDeductMinutesId}>
                       <span>Custom minutes</span>
                       <input
                         id={customDeductMinutesId}
+                        disabled={pending}
                         value={customDeductMinutes}
                         onChange={(event) => setCustomDeductMinutes(event.target.value)}
                         min="1"
@@ -500,7 +529,7 @@ function PlayerCard({
                         type="number"
                       />
                     </label>
-                    <button className="secondary-button poker-seat-submit-action" type="button" onClick={deductCustomTime}>
+                    <button disabled={pending} className="secondary-button poker-seat-submit-action" type="button" onClick={deductCustomTime}>
                       Deduct custom time
                     </button>
                     <small>Use this only to correct time added by mistake. Reports receive an offsetting fee correction.</small>
@@ -513,6 +542,7 @@ function PlayerCard({
                       <span>Amount</span>
                       <input
                         id={buyInAmountId}
+                        disabled={pending}
                         value={buyInAmount}
                         onChange={(event) => setBuyInAmount(event.target.value)}
                         min="1"
@@ -522,9 +552,9 @@ function PlayerCard({
                     </label>
                     <label className="poker-seat-field" htmlFor={buyInNoteId}>
                       <span>Note (optional)</span>
-                      <input id={buyInNoteId} value={buyInNote} onChange={(event) => setBuyInNote(event.target.value)} placeholder="Buy-in note" />
+                      <input disabled={pending} id={buyInNoteId} value={buyInNote} onChange={(event) => setBuyInNote(event.target.value)} placeholder="Buy-in note" />
                     </label>
-                    <button className="secondary-button poker-seat-submit-action" type="button" onClick={addBuyIn}>
+                    <button disabled={pending} className="secondary-button poker-seat-submit-action" type="button" onClick={addBuyIn}>
                       Record buy-in
                     </button>
                     {player.recentBuyIns?.length ? (
@@ -539,7 +569,7 @@ function PlayerCard({
               </section>
             ) : null}
           </div>
-          <button className="poker-seat-cashout" type="button" onClick={() => {
+          <button disabled={pending} className="poker-seat-cashout" type="button" onClick={() => {
             onRemovePlayer?.(player.id);
             onClose();
             // The transient menu unmounts; restore a stable opener for the cash-out dialog.
@@ -687,6 +717,7 @@ export default function PokerTable({
                         if (occupied) return;
                         event.preventDefault();
                         const playerId = draggedPlayerId || event.dataTransfer.getData('text/plain');
+                        if (players.find((player) => player.id === playerId)?.recordingPending) return;
                         if (playerId) onChangeSeat?.(playerId, seatNumber);
                         setDraggedPlayerId(null);
                         setDragOverSeatNumber(null);
@@ -719,7 +750,7 @@ export default function PokerTable({
               showTimeRemaining={showTimeRemaining}
               isOpen={openPlayerId === player.id}
               onToggle={() => setOpenPlayerId((current) => (current === player.id ? null : player.id))}
-              onClose={() => setOpenPlayerId(null)}
+              onClose={() => setOpenPlayerId((current) => current === player.id ? null : current)}
               isDragging={draggedPlayerId === player.id}
               onDragStart={(playerId) => {
                 setOpenPlayerId(null);

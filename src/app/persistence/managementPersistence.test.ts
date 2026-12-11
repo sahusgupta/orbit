@@ -628,6 +628,42 @@ describe('management persistence adapter', () => {
     expect(saveFirebaseState).not.toHaveBeenCalled();
   });
 
+  it('binds a remaining snapshot action to this window revision rather than the latest bridge read', async () => {
+    const state = buildState(); const { storage } = createStorage();
+    const requests: RequestInit[] = [];
+    const persistence = createManagementPersistence({ bridgeBaseUrl: 'http://127.0.0.1:4629', storage, firebaseEnabled: false,
+      getDesktopPersistence: () => undefined, saveFirebaseState: async () => undefined,
+      fetchState: async (input, init) => {
+        if (init?.method === 'POST') { requests.push(init); return new Response(JSON.stringify({ ok: false, error: 'Synthetic CAS conflict' }), { status: 409 }); }
+        if (String(input).endsWith('/state/capabilities')) return new Response('{}');
+        return new Response(JSON.stringify({ accountKey: 'ref-019-persistence', revision: 9, state }));
+      } });
+    await persistence.loadStateFromLocalBridge('ref-019-persistence');
+    expect(await persistence.saveState(state, { expectedRevision: 8 })).toMatchObject({ ok: false, conflict: true });
+    expect(JSON.parse(String(requests[0].body)).expectedRevision).toBe(8);
+    expect(new Headers(requests[0].headers).get('x-orbit-management-protocol')).toBe('management-commands-v1');
+  });
+
+  it('forwards explicit window context and preserves canonical state only after protected command writes flush', async () => {
+    const canonical = buildState(); const visible = { ...canonical, interests: [] };
+    const { storage } = createStorage();
+    const saveState = vi.fn(async () => ({ ok: true, path: 'desktop' }));
+    const preserve = vi.fn(async () => ({ ok: true }));
+    let callback: ((id: string) => void) | undefined;
+    let release: (() => void) | undefined;
+    const flush = new Promise<void>((resolve) => { release = resolve; });
+    const persistence = createManagementPersistence({ bridgeBaseUrl: 'http://127.0.0.1:4629', storage, firebaseEnabled: false,
+      fetchState: vi.fn<typeof fetch>(), saveFirebaseState: async () => undefined,
+      getDesktopPersistence: () => ({ saveState, preserveStateForUpdate: preserve,
+        onPrepareForUpdate: (listener) => { callback = listener; return () => undefined; } }) });
+    await persistence.saveState(visible, { expectedRevision: 8 });
+    expect(saveState).toHaveBeenCalledWith(visible, { expectedRevision: 8 });
+    persistence.registerUpdatePreservation(() => canonical, { getContext: () => ({ expectedRevision: 8 }), beforePreserve: () => flush });
+    callback?.('update-request'); expect(preserve).not.toHaveBeenCalled();
+    release?.(); await flush; await Promise.resolve();
+    expect(preserve).toHaveBeenCalledWith('update-request', canonical, { expectedRevision: 8 });
+  });
+
   it('preserves the selected local persistence failure as the visible save result', async () => {
     const state = buildState();
     const { storage } = createStorage();

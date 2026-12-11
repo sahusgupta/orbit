@@ -435,4 +435,16 @@ describe('durable desktop checkpoint bridge', () => {
       data: source.toString('base64'), ...changed });
     await expect(transport.downloadCheckpoint(request, 'checkpoint-fixture', 'synthetic-test-key')).rejects.toThrow('venue, revision, and index');
   });
+
+  it('preserves the original snapshot cursor and operation when another window supplies a newer cursor on retry', async () => {
+    const { store } = durableStore();
+    const server = checkpointServer();
+    const next = state('immutable window snapshot');
+    clientFor(store, server).preservePendingState(next, { expectedRevision: 8 });
+    const original = store.readPendingState('checkpoint-fixture');
+    store.closeDatabase();
+    expect(await clientFor(store, server).saveStateApiFirst(next, { expectedRevision: 9 })).toMatchObject({ ok: true, revision: 9 });
+    const sent = server.requests.find(({ pathname }) => pathname === '/state/checkpoints').body;
+    expect(sent).toMatchObject({ expectedRevision: 8, mutationId: original.mutationId });
+  });
 });

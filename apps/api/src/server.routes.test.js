@@ -73,6 +73,7 @@ beforeAll(async () => {
       }]),
       ORBIT_OWNER_API_KEY: 'local-owner-key',
       ORBIT_FIRESTORE_MEMORY: 'true',
+      ORBIT_MANAGEMENT_COMMANDS_ACCOUNTS: 'route-venue',
       ORBIT_DASHBOARD_USER: 'character-admin',
       ORBIT_DASHBOARD_PASSWORD: 'local-dashboard-password',
       ORBIT_DASHBOARD_SESSION_SECRET: 'local-dashboard-session-secret-at-least-32',
@@ -635,5 +636,43 @@ describe('API route composition', () => {
     expect(await downloaded.json()).toMatchObject({ revision: 2, sourceBytes: source.length, sha256: manifest.sha256 });
     const oversizeEnvelope = await post('/state/checkpoints', { data: 'x'.repeat(400_000) });
     expect(oversizeEnvelope.status).toBe(413);
+  });
+
+  it('executes the bounded command and feed through the production entrypoint and gates incompatible legacy writers', async () => {
+    const recovered = await (await request('/state/route-venue', { headers: withClientKey() })).json();
+    if (!recovered || typeof recovered !== 'object' || !('state' in recovered) || !recovered.state || typeof recovered.state !== 'object') throw new Error('The characterized current venue is required.');
+    const state = { ...recovered.state,
+      interests: [{ id: 'command-interest', gameId: 'holdem', profileId: 'command-profile', playerName: 'Synthetic Command Player', status: 'Interested', timestamp: '2026-11-04T03:00:00.000Z' }],
+      profiles: [{ id: 'command-profile', name: 'Synthetic Command Player' }] };
+    const source = Buffer.from(JSON.stringify(state));
+    expect(source.length).toBeGreaterThan(2_000_000);
+    const post = (pathname, body, headers = {}) => request(pathname, { method: 'POST', headers: withClientKey({ 'content-type': 'application/json', ...headers }), body: JSON.stringify(body) });
+    const uploadResponse = await post('/state/checkpoints', { protocol: 'checkpoint-v1', accountKey: 'route-venue', mutationId: 'prepare-command-venue', expectedRevision: 2,
+      sourceBytes: source.length, chunkCount: Math.ceil(source.length / 262_144), sha256: createHash('sha256').update(source).digest('hex') });
+    const upload = await uploadResponse.json();
+    if (!upload || typeof upload !== 'object' || !('id' in upload) || typeof upload.id !== 'string') throw new Error('A checkpoint upload is required.');
+    for (let index = 0; index < Math.ceil(source.length / 262_144); index += 1) {
+      expect((await post(`/state/checkpoints/${upload.id}/chunks/${index}`, { accountKey: 'route-venue', data: source.subarray(index * 262_144, (index + 1) * 262_144).toString('base64') })).status).toBe(200);
+    }
+    expect((await post(`/state/checkpoints/${upload.id}/finalize`, { accountKey: 'route-venue' })).status).toBe(201);
+    const command = { protocol: 'management-commands-v1', accountKey: 'route-venue', operationId: 'production-route-arrival', type: 'waitlist.arrive', interestId: 'command-interest',
+      precondition: { status: 'Interested', gameId: 'holdem', profileId: 'command-profile', timestamp: '2026-11-04T03:00:00.000Z' } };
+    expect(Buffer.byteLength(JSON.stringify(command))).toBeLessThan(16_384);
+    const committed = await post('/management/commands', command);
+    expect(committed.status).toBe(200);
+    expect(await committed.json()).toMatchObject({ status: 'committed', revision: 4, delta: { interestId: 'command-interest', status: 'Arrived' }, publication: { status: 'pending' } });
+    const feed = await request('/management/changes?afterRevision=3&limit=50', { headers: withClientKey() });
+    expect(await feed.json()).toMatchObject({ nextRevision: 4, events: [{ revision: 4, kind: 'waitlist.arrive', operationId: command.operationId }] });
+    expect(await (await request(`/management/commands/${command.operationId}/receipt`, { headers: withClientKey() })).json()).toMatchObject({ status: 'committed', revision: 4, duplicate: true });
+    const incompatible = await post('/state', { state: { ...state, playerLedger: [] }, expectedRevision: 4, mutationId: 'old-client-after-command' });
+    expect(incompatible.status).toBe(426);
+    expect(await incompatible.json()).toMatchObject({ code: 'MANAGEMENT_PROTOCOL_REQUIRED' });
+    const current = await request('/state/route-venue', { headers: withClientKey() });
+    const payload = await current.json();
+    if (!payload || typeof payload !== 'object' || !('state' in payload) || !payload.state || typeof payload.state !== 'object') throw new Error('The current venue state is required.');
+    expect(Reflect.get(payload, 'revision')).toBe(4);
+    expect(Reflect.get(payload.state, 'interests')).toMatchObject([{ id: 'command-interest', status: 'Arrived' }]);
+    const ledgerHash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    expect(ledgerHash(Reflect.get(payload.state, 'playerLedger'))).toBe(ledgerHash(Reflect.get(recovered.state, 'playerLedger')));
   });
 });

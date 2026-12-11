@@ -2,6 +2,8 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const { getAccountKeyFromState, sanitizeAccountKey, validateStatePayload } = require('../orbitCore');
 const { firestoreDocumentId, getDatabase } = require('./connection');
+const { changePath, createChangeEvent, invalidateManagementChanges } = require('./managementChanges');
+const { assertManagementProtocol } = require('./managementProtocol');
 
 const entityFormat = 'entity-v1';
 const stateEncoding = 'gzip-json-chunks-v1';
@@ -143,8 +145,11 @@ function publicationPath(accountKey, revision) {
   return `${publicationCollection}/${publicationDocumentId(accountKey, revision)}`;
 }
 
-function encodeState(state) {
+function encodeState(state, options = {}) {
   const source = Buffer.from(JSON.stringify(state), 'utf8');
+  if (options.maximumSourceBytes && source.length > options.maximumSourceBytes) {
+    throw Object.assign(new Error('The authoritative state exceeds its source byte budget.'), { code: 'STATE_SOURCE_LIMIT' });
+  }
   const compressed = zlib.gzipSync(source, { level: 6 });
   if (compressed.length > maximumCompressedStateBytes) {
     throw Object.assign(new Error('The authoritative state exceeds the Firestore transaction size limit.'), { code: 'STATE_COMPRESSED_LIMIT' });
@@ -222,7 +227,6 @@ async function saveState(state, options = {}) {
   const database = await getDatabase();
   const accountKey = getAccountKeyFromState(state);
   const savedAt = new Date().toISOString();
-  const venueName = state.settings?.clubAccount?.clubName || '';
   const mutationId = String(options.mutationId || crypto.randomUUID()).trim().slice(0, 180);
   const mutationType = String(options.mutationType || 'state-replace').trim().slice(0, 80);
   const mutationFingerprint = String(options.mutationFingerprint || '').trim();
@@ -302,6 +306,7 @@ async function saveState(state, options = {}) {
     }
 
     const current = await transaction.getDocument(accountPath(accountKey));
+    assertManagementProtocol(current, options);
     const currentRevision = Number(current?.revision || 0);
     if (currentRevision !== expectedRevision) throw new StateConflictError(accountKey, expectedRevision, currentRevision);
     const previousState = current
@@ -315,6 +320,9 @@ async function saveState(state, options = {}) {
       const evaluated = await options.transactionPrecondition({
         transaction,
         accountKey,
+        currentRevision,
+        nextRevision: currentRevision + 1,
+        currentHeader: current,
         currentState: previousState,
         nextState: state
       });
@@ -326,10 +334,25 @@ async function saveState(state, options = {}) {
         stateToCommit = evaluated.nextState;
       }
       transactionResult = evaluated?.result || null;
+      if (evaluated?.terminalResult) {
+        if (!globalReceiptPath) throw new Error('A durable command receipt scope is required for a terminal result.');
+        const publication = currentRevision > 0 ? await transaction.getDocument(publicationPath(accountKey, currentRevision)) : null;
+        if (options.activateManagementProtocol && evaluated.terminalResult.status === 'committed') {
+          transaction.setDocument(accountPath(accountKey), { ...current, managementWriteProtocol: options.activateManagementProtocol });
+        }
+        transaction.createDocument(globalReceiptPath, {
+          scopeRef: opaqueReference(globalMutationScope), fingerprintRef, accountKey, revision: currentRevision,
+          result: evaluated.terminalResult, createdAt: savedAt,
+          ...(options.commandProtocol ? { commandProtocol: options.commandProtocol } : {})
+        });
+        return { accountKey, savedAt, revision: currentRevision, mutationId, duplicate: false,
+          idempotencyResult: evaluated.terminalResult, publication: mapPublication(publication), terminal: true };
+      }
     }
-    const encoded = encodeState(stateToCommit);
+    const encoded = encodeState(stateToCommit, { maximumSourceBytes: options.maximumSourceBytes });
     const revision = currentRevision + 1;
     const changedEntityCount = countEntityChanges(previousState, stateToCommit);
+    const managementChange = createChangeEvent(accountKey, revision, transactionResult?.managementChange, savedAt);
 
     encoded.chunks.forEach((payload, index) => {
       transaction.setDocument(stateChunkPath(accountKey, revision, index), {
@@ -343,7 +366,7 @@ async function saveState(state, options = {}) {
     });
     transaction.setDocument(accountPath(accountKey), {
       accountKey,
-      venueName,
+      venueName: stateToCommit.settings?.clubAccount?.clubName || '',
       schemaVersion: 2,
       savedAt,
       updatedAt: savedAt,
@@ -355,7 +378,11 @@ async function saveState(state, options = {}) {
       stateChunkCount: encoded.chunks.length,
       stateCompressedBytes: encoded.compressedBytes,
       stateSourceBytes: encoded.sourceBytes,
-      stateContentHash: encoded.contentHash
+      stateContentHash: encoded.contentHash,
+      managementFeedStartRevision: Number(current?.managementFeedStartRevision || revision),
+      ...((options.activateManagementProtocol || current?.managementWriteProtocol) ? {
+        managementWriteProtocol: options.activateManagementProtocol || current.managementWriteProtocol
+      } : {})
     });
     transaction.createDocument(opaqueMutationPath, {
       accountKey,
@@ -372,7 +399,8 @@ async function saveState(state, options = {}) {
         accountKey,
         revision,
         result: transactionResult?.globalMutationResult || options.globalMutationResult || null,
-        createdAt: savedAt
+        createdAt: savedAt,
+        ...(options.commandProtocol ? { commandProtocol: options.commandProtocol } : {})
       });
     }
     transaction.createDocument(publicationPath(accountKey, revision), {
@@ -389,6 +417,7 @@ async function saveState(state, options = {}) {
       stateEncoding,
       stateChunkCount: encoded.chunks.length
     });
+    transaction.createDocument(changePath(accountKey, revision), managementChange);
     return {
       accountKey,
       savedAt,
@@ -504,6 +533,7 @@ async function invalidateAccountStateHistory(accountKey, keepRevision) {
   // local durable source remains recoverable, but this server staging slot must
   // be removed whenever privacy invalidates historical revisions.
   await require('./checkpointStaging').invalidateAccountCheckpoint(normalized);
+  await invalidateManagementChanges(normalized, revision, globalMutationCollection);
   return { cancelledPublications, migratedMutations, deletedChunks };
 }
 

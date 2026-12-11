@@ -163,6 +163,7 @@ const {
   getReportCount,
   migrateLocalAccountToPilotAccess,
   readPendingState,
+  hasPendingState,
   readLocalDatabase,
   storeAnalyticalReport,
   writeLocalDatabase,
@@ -210,6 +211,10 @@ const {
   getClientUpdateState,
   getManagementRecoveryStatusApi,
   getPersistenceCapabilities,
+  executeManagementCommand,
+  loadManagementChanges,
+  lookupManagementCommand,
+  cancelManagementCommand,
   getRemoteBackendStatus,
   loadStateApiFirst,
   peekStateFromApi,
@@ -232,6 +237,7 @@ const {
   migrateLocalAccountToPilotAccess,
   readLocalDatabase,
   readPendingState,
+  hasPendingState,
   writePendingState,
   acknowledgePendingState,
   selectPendingTransport,
@@ -269,8 +275,8 @@ const updateController = createUpdateController({
   getFocusedWindow: () => BrowserWindow.getFocusedWindow(),
   isDev,
   nativeAutoUpdater,
-  preserveStateForUpdate: (state) => {
-    preservePendingState(state);
+  preserveStateForUpdate: (state, context) => {
+    preservePendingState(state, context);
     return { ok: true };
   },
   saveStateToApi,
@@ -316,24 +322,32 @@ ipcMain.handle('load-state', trustedIpc(async () => loadStateApiFirst()));
 
 ipcMain.handle('load-state-for-account', trustedIpc(async (access) => loadStateApiFirst(getAccountKeyFromAccess(access), boundedPayload(access, 16_000))));
 
-ipcMain.handle('save-state', trustedIpc(async (state) => {
+ipcMain.handle('save-state', trustedIpc(async (state, context) => {
+  const windowContext = context === undefined ? undefined : boundedPayload(context, 1_000);
   const capabilities = await getPersistenceCapabilities(state?.settings?.pilotAccess);
   // A current bridge can durably retain an oversized pending save even while
   // capability discovery is offline. HTTP still requires a supported protocol.
   const payload = boundedPayload(state, 33_554_432);
   writeOrbitApiLog('info', 'state-ipc-save', { payloadBytes: Buffer.byteLength(JSON.stringify(payload), 'utf8'), checkpointAvailable: Boolean(capabilities.checkpoint) });
-  return saveStateApiFirst(payload);
+  return saveStateApiFirst(payload, windowContext);
 }));
 
-ipcMain.handle('get-persistence-capabilities', trustedIpc(async (access) =>
-  getPersistenceCapabilities(access ? boundedPayload(access, 16_000) : undefined)
+ipcMain.handle('get-persistence-capabilities', trustedIpc(async (access, context) =>
+  getPersistenceCapabilities(access ? boundedPayload(access, 16_000) : undefined,
+    context === undefined ? undefined : boundedPayload(context, 512))
 ));
 
-ipcMain.handle('preserve-state-for-update', trustedIpc(async (requestId, state) => {
+ipcMain.handle('execute-management-command', trustedIpc((payload) => executeManagementCommand(boundedPayload(payload, 32_768))));
+ipcMain.handle('load-management-changes', trustedIpc((payload) => loadManagementChanges(boundedPayload(payload, 32_768))));
+ipcMain.handle('lookup-management-command', trustedIpc((payload) => lookupManagementCommand(boundedPayload(payload, 32_768))));
+ipcMain.handle('cancel-management-command', trustedIpc((payload) => cancelManagementCommand(boundedPayload(payload, 32_768))));
+
+ipcMain.handle('preserve-state-for-update', trustedIpc(async (requestId, state, context) => {
   if (!/^[a-zA-Z0-9._:-]{1,160}$/.test(String(requestId || ''))) throw new Error('Invalid update request ID.');
   // Update preservation remains a local durability operation even if the API
   // is offline; an oversized venue must not lose its state during upgrade.
-  return updateController.handleRendererStateFlush(requestId, boundedPayload(state, 33_554_432));
+  return updateController.handleRendererStateFlush(requestId, boundedPayload(state, 33_554_432),
+    context === undefined ? undefined : boundedPayload(context, 1_000));
 }));
 
 ipcMain.handle('get-update-status', trustedIpc(() => ({ ...updateController.getStatus(), appVersion: app.getVersion(), sourceSha: String(getRecordProperty(buildMetadata, 'orbitSourceSha') || '') || 'development' })));

@@ -2,13 +2,19 @@ import type { AppState, PersistedStateRecord, PilotAccess } from '../../domain/t
 import type { createBrowserCheckpointJournal } from './browserCheckpointJournal';
 import type { BrowserStorage } from './browserStateRepository';
 
+export type ManagementSnapshotContext = { expectedRevision: number };
+export type ManagementUpdatePreservationOptions = {
+  getContext?: () => ManagementSnapshotContext | undefined;
+  beforePreserve?: () => Promise<void>;
+};
+
 export type DesktopStatePersistence = {
   getPersistenceCapabilities?: (access?: PilotAccess) => Promise<unknown>;
   loadState?: () => Promise<PersistedStateRecord | null>;
   loadStateForAccount?: (access: PilotAccess) => Promise<PersistedStateRecord | null>;
   onPrepareForUpdate?: (callback: (requestId: string) => void) => () => void;
-  preserveStateForUpdate?: (requestId: string, state: AppState) => Promise<{ ok: boolean }>;
-  saveState: (state: AppState) => Promise<{
+  preserveStateForUpdate?: (requestId: string, state: AppState, context?: ManagementSnapshotContext) => Promise<{ ok: boolean }>;
+  saveState: (state: AppState, context?: ManagementSnapshotContext) => Promise<{
     ok: boolean;
     path: string;
     accountKey?: string;
@@ -50,7 +56,7 @@ export type PilotAccessValidationResult = {
 export type LocalBridgeStateResult =
   | { status: 'missing' }
   | { status: 'unavailable' }
-  | { status: 'available'; state?: AppState };
+  | { status: 'available'; state?: AppState; revision?: number };
 
 export class BrowserManagementRecoveryError extends Error {
   constructor(public readonly code: string, message: string) {

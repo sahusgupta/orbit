@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import type { Dispatch, FormEvent, RefObject, SetStateAction } from 'react';
+import { useMemo } from 'react';
 import { Archive, ArchiveRestore, BadgeCheck, Bell, Clock, Edit3, Plus, Save, ScanLine, Trash2, Users, X } from 'lucide-react';
 import { hasProfileReference } from '../lib/profileRelationships';
 import { calculatePlayerAge } from '../domain/governmentId';
@@ -15,6 +16,7 @@ import IdEnrollmentPanel from '../features/profiles/IdEnrollmentPanel';
 
 type ProfilesViewProps = {
   state: AppState;
+  pendingProfileIds?: ReadonlySet<string>;
   activeMemberProfiles: PlayerProfile[];
   approvedMembershipProfiles: PlayerProfile[];
   archivedProfiles: PlayerProfile[];
@@ -65,6 +67,7 @@ type ProfilesViewProps = {
 
 export default function ProfilesView({
   state,
+  pendingProfileIds,
   activeMemberProfiles,
   approvedMembershipProfiles,
   archivedProfiles,
@@ -112,6 +115,16 @@ export default function ProfilesView({
   setQrManualValue,
   toLocalDateValue
 }: ProfilesViewProps) {
+  const pendingInClubInterestIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!pendingProfileIds?.size) return ids;
+    const pendingProfiles = state.profiles.filter((profile) => pendingProfileIds.has(profile.id));
+    for (const interest of inClubInterests) {
+      if (interest.profileId ? pendingProfileIds.has(interest.profileId)
+        : pendingProfiles.some((profile) => hasProfileReference([interest], state.profiles, profile))) ids.add(interest.id);
+    }
+    return ids;
+  }, [inClubInterests, pendingProfileIds, state.profiles]);
   return (
       <main className="app-shell compact-shell">
         <header className="topbar">
@@ -308,6 +321,7 @@ export default function ProfilesView({
                           {seated ? 'Seated' : inClub ? 'In club' : 'Not checked in'}
                         </span>
                       </div>
+                      {pendingProfileIds?.has(profile.id) && <span className="status-pill" role="status">Check-in pending; review updates</span>}
                       <div className="profile-card-stats">
                         <span>Total <strong>{formatHours(profile.totalTimePlayedHours)}</strong></span>
                         <span>Last <strong>{formatHours(profile.lastSessionTimePlayedHours)}</strong></span>
@@ -463,7 +477,7 @@ export default function ProfilesView({
                         <Edit3 size={16} />
                         Edit
                       </button>
-                      <button className="secondary-button" onClick={() => (checkedIn ? removeProfileFromClub(profile) : addProfileToClub(profile))}>
+                      <button className="secondary-button" disabled={pendingProfileIds?.has(profile.id)} onClick={() => (checkedIn ? removeProfileFromClub(profile) : addProfileToClub(profile))}>
                         {checkedIn ? 'Check out' : 'Check in'}
                       </button>
                       <button aria-label={`Archive ${profile.name}`} className="icon-button" onClick={() => archiveProfile(profile)} title="Move to past players">
@@ -487,8 +501,9 @@ export default function ProfilesView({
                       <div>
                         <strong>{interest.playerName}</strong>
                         <small>{state.games.find((game) => game.id === interest.gameId)?.name ?? 'Unknown game'}</small>
+                        {pendingInClubInterestIds.has(interest.id) && <small role="status">Check-in pending; review updates</small>}
                       </div>
-                      <button className="secondary-button" onClick={() => deleteInterest(interest.id)}>
+                      <button className="secondary-button" disabled={pendingInClubInterestIds.has(interest.id)} onClick={() => deleteInterest(interest.id)}>
                         Check out
                       </button>
                     </article>

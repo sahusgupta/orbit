@@ -22,7 +22,7 @@ The GitHub release workflow currently creates unsigned Windows artifacts and doe
 6. Dispatch the same reviewed inputs with `promote=true` and `promotion_confirmation=PROMOTE`. The build is reproduced and its checksums are reverified, then the `production-release` environment records GitHub release creation. Promotion failure never falls back to an unverified file.
 7. Observe structured API/desktop signals and the configured owned alert route for the agreed window before broadening exposure. The repository cannot certify that external route until its owner configures and tests it in an authorized environment.
 
-The application downloads an approved stable update but never installs it merely because a download completed or the app exits. An operator must choose **Install update and restart**. Orbit first requests a current renderer-state flush; a missing, failed, or timed-out acknowledgement blocks restart and leaves the update available for retry.
+The application downloads an approved stable update but never installs it merely because a download completed or the app exits. An operator must choose **Install update and restart**. Orbit first requests a current renderer-state flush; a missing, failed, or timed-out acknowledgement blocks restart and leaves the update available for retry. Background update checks pause while the downloaded update awaits installation or a preservation retry, so later check/progress events cannot hide its install action or replace preservation/install status.
 
 ## Rollback is a verified roll-forward
 

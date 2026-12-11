@@ -29,6 +29,7 @@ const {
 } = require('../accountDeletionService');
 const { preserveServerManagedState } = require('../stateProtection');
 const { registerCheckpointRoutes } = require('./checkpoints');
+const { registerManagementCommandRoutes } = require('./managementCommands');
 
 function createAnalyticalReportHandler(dependencies = {}) {
   const readState = dependencies.loadState || loadState;
@@ -97,6 +98,8 @@ function registerClientRoutes(app, liveUpdates) {
     '/clients/event',
     '/clients/error',
     '/state',
+    '/management/commands',
+    '/management/changes',
     '/analytical-reports',
     '/management/recovery'
   ], requireClientAuth);
@@ -310,6 +313,7 @@ function registerClientRoutes(app, liveUpdates) {
   );
 
   registerCheckpointRoutes(app);
+  registerManagementCommandRoutes(app);
 
   app.post('/state', asyncRoute(async (request, response) => {
     const state = request.body?.state;
@@ -328,6 +332,7 @@ function registerClientRoutes(app, liveUpdates) {
     let committedNextState;
     const result = await saveState(state, {
       expectedRevision, mutationId, mutationType: 'desktop-state',
+      externalManagementWrite: true, managementProtocol: request.get('x-orbit-management-protocol') || '',
       transactionPrecondition: async ({ currentState, nextState }) => {
         committedPreviousState = currentState;
         committedNextState = preserveServerManagedState(nextState, currentState);

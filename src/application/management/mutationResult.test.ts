@@ -18,4 +18,10 @@ describe('management mutation outcomes', () => {
     expect(managementSaveOutcome({ ok: false, cloud: 'not-committed', pending: true, conflict: true, error: 'Resolve retained intent' }))
       .toMatchObject({ ok: false, status: 'save-pending', pending: true, conflict: true, error: 'Resolve retained intent' });
   });
+  it('checks an ephemeral recording guard at the final UI acceptance point', () => {
+    let current = true;
+    const result = { ok: true, status: 'authoritative-saved', cloud: 'server-pending', isCurrent: () => current } as const;
+    expect(mutationActionError(result)).toBe(''); current = false;
+    expect(mutationActionError(result)).toBe('The original account is no longer active. Its pending work remains protected.');
+  });
 });

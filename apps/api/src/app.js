@@ -77,12 +77,14 @@ function createApp() {
   app.use('/player/check-in/seat', createRateLimit({ name: 'self-check-in-seat', identity: 'address', maximum: 120, windowMs: 10 * 60_000 }));
   app.use('/management/self-check-in', createRateLimit({ name: 'self-check-in-issuer', maximum: 10, windowMs: 15 * 60_000 }));
   app.use('/management/membership-qr/redeem', createRateLimit({ name: 'membership-qr-redeem', maximum: 30, windowMs: 15 * 60_000 }));
+  app.use('/management/commands', createRateLimit({ name: 'management-command', maximum: 120, windowMs: 60_000 }));
   app.use('/webhooks', createRateLimit({ name: 'webhook', maximum: 300, windowMs: 60_000 }));
   app.post('/webhooks/stripe', express.raw({ type: 'application/json' }), handleStripeWebhook);
   app.post('/webhooks/revenuecat', express.json({ limit: '256kb' }), asyncRoute(handleRevenueCatWebhook));
   // Checkpoint chunks carry raw UTF-8 bytes as base64. Bound the complete
   // envelope separately; compressed request bodies are deliberately unsupported.
   app.use('/state/checkpoints', express.json({ limit: 400_000, inflate: false }));
+  app.use('/management/commands', express.json({ limit: 16_384, inflate: false }));
   app.use(express.json({ limit: '2mb' }));
 
   registerHealthRoute(app, startedAt);

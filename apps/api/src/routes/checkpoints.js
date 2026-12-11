@@ -4,6 +4,7 @@ const { schedulePublicationDrain } = require('../db/publicationOutbox');
 const { sanitizeAccountKey } = require('../orbitCore');
 const { logDomainChange, logStateChanges } = require('../http/domainEvents');
 const { protectedIdentifier } = require('../http/dataProtection');
+const { commandCapabilities, parseSupportedCommandTypes } = require('../db/managementProtocol');
 
 function authenticatedAccount(request, supplied) {
   const authenticated = request.orbitAuth?.accountKey;
@@ -21,8 +22,10 @@ function registerCheckpointRoutes(app) {
   const cleanupDiagnostic = (accountKey) => () => logDomainChange('checkpoint-staging-cleanup-pending', {
     tenantRef: protectedIdentifier(accountKey)
   });
-  app.get('/state/capabilities', (_request, response) => {
-    response.json({ ok: true, checkpoint: checkpoints.checkpointLimits });
+  app.get('/state/capabilities', (request, response) => {
+    const supportedTypes = parseSupportedCommandTypes(request.query.supportedTypes, ['waitlist.arrive', 'profile.checkIn']);
+    response.json({ ok: true, checkpoint: checkpoints.checkpointLimits,
+      commands: commandCapabilities(request.orbitAuth?.accountKey, process.env, supportedTypes) });
   });
   app.post('/state/checkpoints', asyncRoute(async (request, response) => {
     const accountKey = authenticatedAccount(request, request.body?.accountKey);
@@ -43,7 +46,8 @@ function registerCheckpointRoutes(app) {
     const accountKey = authenticatedAccount(request, request.body?.accountKey);
     const result = await checkpoints.finalizeCheckpoint(accountKey, request.params.id, undefined, {
       onCommittedState: (previousState, nextState) => logStateChanges(previousState, nextState, accountKey),
-      onCleanupPending: cleanupDiagnostic(accountKey)
+      onCleanupPending: cleanupDiagnostic(accountKey),
+      managementProtocol: request.get('x-orbit-management-protocol') || ''
     });
     logDomainChange('checkpoint-committed', {
       tenantRef: protectedIdentifier(accountKey), revision: result.revision, duplicate: result.duplicate,

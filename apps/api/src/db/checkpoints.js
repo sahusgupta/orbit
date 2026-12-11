@@ -5,6 +5,7 @@ const stateStore = require('./state');
 const { getAccountKeyFromState, sanitizeAccountKey, validateStatePayload } = require('../orbitCore');
 const { preserveServerManagedState } = require('../stateProtection');
 const { maximumStagingChunks, stagingPath, chunkPath, cleanupInactiveChunks, invalidateAccountCheckpoint } = require('./checkpointStaging');
+const { withBoundedStateAllocation } = require('./stateResourceBudget');
 
 const checkpointLimits = Object.freeze({
   protocol: 'checkpoint-v1', chunkBytes: 262_144, maximumSourceBytes: 33_554_432,
@@ -12,7 +13,6 @@ const checkpointLimits = Object.freeze({
   maximumCompressedBytes: stateStore.maximumCompressedStateBytes, takeoverAfterMs: 60_000
 });
 const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
-let activeAllocations = 0;
 
 class CheckpointError extends Error {
   constructor(status, code, message) {
@@ -27,10 +27,11 @@ function fail(status, code, message) { throw new CheckpointError(status, code, m
 async function boundedAllocation(operation) {
   // Serverless concurrency is per runtime. Never let simultaneous checkpoint
   // finalizations/downloads multiply the bridge's maximum allocation here.
-  if (activeAllocations) fail(429, 'CHECKPOINT_BUSY', 'Checkpoint recovery is busy; retry after one second.');
-  activeAllocations += 1;
-  try { return await operation(); }
-  finally { activeAllocations -= 1; }
+  try { return await withBoundedStateAllocation(operation); }
+  catch (error) {
+    if (error.code === 'STATE_ALLOCATION_BUSY') fail(429, 'CHECKPOINT_BUSY', 'Checkpoint recovery is busy; retry after one second.');
+    throw error;
+  }
 }
 function account(value) {
   const key = sanitizeAccountKey(value);
@@ -190,6 +191,7 @@ async function finalizeCheckpointInternal(accountKey, id, nowMs, options) {
       expectedRevision: header.expectedRevision, mutationId: mutationKey(header.mutationId),
       mutationType: 'desktop-checkpoint', mutationFingerprint: header.fingerprint,
       maximumSourceBytes: checkpointLimits.maximumSourceBytes,
+      externalManagementWrite: true, managementProtocol: options.managementProtocol || '',
       transactionPrecondition: async ({ currentState, transaction }) => {
         // Reading the staging header in this transaction also prevents another
         // upload from replacing its slot before the authoritative commit.

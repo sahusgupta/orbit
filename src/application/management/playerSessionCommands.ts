@@ -1,4 +1,11 @@
-import { getExactTimeRemainingMinutes, hoursBetween } from '../../domain/operations';
+import { correctPlayerSession as sharedCorrectPlayerSession, getPlayerSeatChangeError as sharedGetPlayerSeatChangeError, changePlayerSeat as sharedChangePlayerSeat } from '../../../apps/api/src/shared/managementSessionMovement.mjs';
+import {
+  findCurrentPlayerSession,
+  getCurrentRemainingMinutes,
+  addPlayerTime as sharedAddPlayerTime,
+  addPlayerBuyIn as sharedAddPlayerBuyIn
+} from '../../../apps/api/src/shared/managementPlayerRecording.mjs';
+import { hoursBetween } from '../../domain/operations';
 import { getCollectionProfile } from '../../domain/reporting';
 import type { AppState, GameSession, Interest, PlayerProfile, PlayerSession } from '../../domain/types';
 import { syncSessionSeatCount } from './seatingCommands';
@@ -43,12 +50,7 @@ const withCorrectionLog = (
   ].slice(0, 50)
 });
 
-const findCurrentPlayerSession = (state: AppState, playerSessionId: string) => {
-  const playerSession = state.playerSessions.find((session) => session.id === playerSessionId);
-  if (!playerSession) return { ok: false as const, error: 'This player session no longer exists.' };
-  if (playerSession.leftAt) return { ok: false as const, error: 'This player session is already closed.' };
-  return { ok: true as const, playerSession };
-};
+
 
 const resolveTimeProfile = (state: AppState, playerSession: PlayerSession): ResolvedTimeProfile => {
   if (playerSession.profileId) {
@@ -75,10 +77,7 @@ const resolveTimeProfile = (state: AppState, playerSession: PlayerSession): Reso
   };
 };
 
-const getCurrentRemainingMinutes = (playerSession: PlayerSession, nowMs: number) =>
-  playerSession.timeFeeEnabled
-    ? getExactTimeRemainingMinutes(playerSession, nowMs)
-    : Math.max(0, Number(playerSession.timeRemainingMinutes) || 0);
+
 
 export function correctPlayerSession(
   state: AppState,
@@ -87,14 +86,7 @@ export function correctPlayerSession(
   editKey: string,
   dependencies: Pick<PlayerSessionCommandDependencies, 'createId' | 'nowIso'>
 ) {
-  return withCorrectionLog({
-    ...state,
-    playerSessions: state.playerSessions.map((session) =>
-      session.id === sessionId
-        ? { ...session, ...patch, manualEdits: markManualEdit(session.manualEdits, editKey, dependencies.nowIso) }
-        : session
-    )
-  }, sessionId, editKey, 'Player session corrected', dependencies);
+  return sharedCorrectPlayerSession(state, sessionId, patch, editKey, dependencies);
 }
 
 export function getPlayerSeatChangeError(
@@ -102,18 +94,7 @@ export function getPlayerSeatChangeError(
   playerSession: PlayerSession,
   seatNumber: number
 ) {
-  const table = state.sessions.find((session) => session.id === playerSession.tableId);
-  if (!table || !Number.isInteger(seatNumber) || seatNumber < 1 || seatNumber > table.maxSeats) {
-    return 'Choose a valid seat number.';
-  }
-  const occupied = state.playerSessions.some(
-    (session) =>
-      session.id !== playerSession.id &&
-      session.tableId === playerSession.tableId &&
-      !session.leftAt &&
-      session.seatNumber === seatNumber
-  );
-  return occupied ? `Seat ${seatNumber} is already occupied.` : null;
+  return sharedGetPlayerSeatChangeError(state, playerSession, seatNumber);
 }
 
 export function changePlayerSeat(
@@ -122,12 +103,7 @@ export function changePlayerSeat(
   seatNumber: number,
   dependencies: Pick<PlayerSessionCommandDependencies, 'createId' | 'nowIso'>
 ): PlayerSessionCommandResult {
-  const error = getPlayerSeatChangeError(state, playerSession, seatNumber);
-  if (error) return { ok: false, error };
-  return {
-    ok: true,
-    state: correctPlayerSession(state, playerSession.id, { seatNumber }, 'seatNumber', dependencies)
-  };
+  return sharedChangePlayerSeat(state, playerSession, seatNumber, dependencies);
 }
 
 export function setTableCollectionMode(
@@ -160,59 +136,7 @@ export function addPlayerTime(
   minutes: number,
   dependencies: PlayerSessionCommandDependencies
 ): PlayerSessionCommandResult {
-  if (!Number.isFinite(minutes) || minutes <= 0) return { ok: false };
-  const currentResult = findCurrentPlayerSession(state, selectedPlayerSession.id);
-  if (!currentResult.ok) return currentResult;
-  const playerSession = currentResult.playerSession;
-  const remaining = getCurrentRemainingMinutes(playerSession, dependencies.nowMs());
-  const timestamp = dependencies.nowIso();
-  const amount = (minutes / 60) * getCollectionProfile(state, playerSession.gameId).hourlyFee;
-  return {
-    ok: true,
-    state: {
-      ...state,
-      playerSessions: state.playerSessions.map((session) =>
-        session.id === playerSession.id
-          ? {
-              ...session,
-              timePurchasedMinutes: (session.timePurchasedMinutes ?? 0) + minutes,
-              timeRemainingMinutes: remaining + minutes,
-              lastTimeTickAt: timestamp,
-              timeFeeEnabled: true
-            }
-          : session
-      ),
-      timeFeeLogs: [
-        ...state.timeFeeLogs,
-        {
-          id: dependencies.createId(),
-          playerSessionId: playerSession.id,
-          tableId: playerSession.tableId,
-          gameId: playerSession.gameId,
-          playerName: playerSession.playerName,
-          minutes,
-          amount,
-          timestamp
-        }
-      ],
-      tableEvents: [
-        ...state.tableEvents,
-        {
-          id: dependencies.createId(),
-          type: 'Merged',
-          gameId: playerSession.gameId,
-          tableId: playerSession.tableId,
-          timestamp,
-          playerCount: state.sessions.find((session) => session.id === playerSession.tableId)?.seatsFilled ?? 0,
-          reason: 'time added',
-          ...(playerSession.profileId ? { profileId: playerSession.profileId } : {}),
-          note: playerSession.profileId
-            ? `${minutes} minutes added for ${playerSession.playerName}`
-            : `${minutes} minutes added for player`
-        }
-      ]
-    }
-  };
+  return sharedAddPlayerTime(state, selectedPlayerSession, minutes, dependencies);
 }
 
 export function deductUnconsumedPlayerTime(
@@ -390,40 +314,7 @@ export function addPlayerBuyIn(
   note: string,
   dependencies: Pick<PlayerSessionCommandDependencies, 'createId' | 'nowIso'>
 ): PlayerSessionCommandResult {
-  if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: 'Enter a buy-in amount.' };
-  return {
-    ok: true,
-    state: {
-      ...state,
-      buyIns: [
-        {
-          id: dependencies.createId(),
-          profileId: playerSession.profileId,
-          playerName: playerSession.playerName,
-          tableId: playerSession.tableId,
-          gameId: playerSession.gameId,
-          amount,
-          timestamp: dependencies.nowIso(),
-          note
-        },
-        ...state.buyIns
-      ],
-      playerLedger: [
-        {
-          id: dependencies.createId(),
-          type: 'Buy-In',
-          profileId: playerSession.profileId,
-          playerName: playerSession.playerName,
-          tableId: playerSession.tableId,
-          gameId: playerSession.gameId,
-          amount,
-          timestamp: dependencies.nowIso(),
-          note
-        },
-        ...state.playerLedger
-      ]
-    }
-  };
+  return sharedAddPlayerBuyIn(state, playerSession, amount, note, dependencies);
 }
 
 export function recordTableDrop(

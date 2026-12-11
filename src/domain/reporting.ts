@@ -1,3 +1,4 @@
+import { getCollectionProfile as sharedGetCollectionProfile } from '../../apps/api/src/shared/managementCollection.mjs';
 import type {
   AppState,
   CollectionProfile,
@@ -141,15 +142,7 @@ export const getReportState = (state: AppState, window: ReportWindow): AppState 
 };
 
 export function getCollectionProfile(state: AppState, gameId: string): CollectionProfile {
-  const configuredProfile = state.settings.collectionProfiles.find((profile) => profile.gameId === gameId);
-  return {
-    ...configuredProfile,
-    gameId,
-    collectionMode: configuredProfile?.collectionMode ?? state.settings.defaultCollectionMode,
-    hourlyFee: state.settings.defaultHourlyFee,
-    estimatedDropPerSeatHour:
-      configuredProfile?.estimatedDropPerSeatHour ?? state.settings.defaultEstimatedDropPerSeatHour
-  };
+  return sharedGetCollectionProfile(state, gameId);
 }
 
 export const getReportFinancials = (state: AppState, window: ReportWindow) => {

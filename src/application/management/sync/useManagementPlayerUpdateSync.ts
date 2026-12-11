@@ -26,7 +26,8 @@ type ManagementPlayerUpdateSyncOptions = {
   clearUndo: () => void;
   state: AppState;
   stateRef: MutableRefObject<AppState>;
-  onAuthoritativeState?: (state: AppState) => void;
+  onAuthoritativeState?: (state: AppState, revision?: number) => void | Promise<void>;
+  pollEnabled?: boolean;
 };
 
 const incomingPlayerOperationKeys = [
@@ -96,10 +97,11 @@ export const useManagementPlayerUpdateSync = ({
   clearUndo,
   state,
   stateRef,
-  onAuthoritativeState
+  onAuthoritativeState,
+  pollEnabled = true
 }: ManagementPlayerUpdateSyncOptions) => {
   useEffect(() => {
-    if (!hasAuthenticated || !activeAccountKey || hasManagementDesktopPersistence()) return;
+    if (!pollEnabled || !hasAuthenticated || !activeAccountKey || hasManagementDesktopPersistence()) return;
     let cancelled = false;
     let bridgeInitialized = false;
     let syncInFlight = false;
@@ -123,7 +125,8 @@ export const useManagementPlayerUpdateSync = ({
         if (cancelled || !record.state) return;
         const latestState = stateRef.current;
         const remoteState = adoptCanonicalManagementState(latestState, record.state);
-        onAuthoritativeState?.(remoteState);
+        await onAuthoritativeState?.(remoteState, record.revision);
+        if (cancelled || isManagementSavePending(activeAccountKey) || stateRef.current !== stateWhenLoadStarted) return;
         if (JSON.stringify(latestState) === JSON.stringify(remoteState)) return;
         announceIncomingPlayerRequest(latestState, remoteState);
         const mergedState = remoteState;
@@ -145,10 +148,10 @@ export const useManagementPlayerUpdateSync = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeAccountKey, hasAuthenticated]);
+  }, [activeAccountKey, hasAuthenticated, pollEnabled]);
 
   useEffect(() => {
-    if (!hasAuthenticated || !activeAccountKey || !hasManagementDesktopPersistence() || !state.settings.pilotAccess) return;
+    if (!pollEnabled || !hasAuthenticated || !activeAccountKey || !hasManagementDesktopPersistence() || !state.settings.pilotAccess) return;
     let cancelled = false;
     let syncInFlight = false;
 
@@ -162,7 +165,8 @@ export const useManagementPlayerUpdateSync = ({
           isManagementSavePending(activeAccountKey) || stateRef.current !== stateWhenLoadStarted) return;
         const latestState = stateRef.current;
         const remoteState = adoptCanonicalManagementState(latestState, record.state);
-        onAuthoritativeState?.(remoteState);
+        await onAuthoritativeState?.(remoteState, record.revision);
+        if (cancelled || isManagementSavePending(activeAccountKey) || stateRef.current !== stateWhenLoadStarted) return;
         if (JSON.stringify(latestState) === JSON.stringify(remoteState)) return;
 
         announceIncomingPlayerRequest(latestState, remoteState);
@@ -185,5 +189,5 @@ export const useManagementPlayerUpdateSync = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeAccountKey, hasAuthenticated, state.settings.pilotAccess?.licenseId]);
+  }, [activeAccountKey, hasAuthenticated, state.settings.pilotAccess?.licenseId, pollEnabled]);
 };

@@ -1,0 +1,24 @@
+import type { RecordingSession, RecordingTable, RecordingTableEvent, GameStatus, SeatClock } from './managementRecordingTypes.mjs';
+import type { MovementCorrection } from './managementSessionMovement.mjs';
+import type { MovementShadowState } from './managementSessionMovementShadow.mjs';
+import type { SeatNormalizationRecipe } from './managementSeatNormalizationRecipe.mjs';
+export type SessionObservation = Pick<RecordingSession, 'tableId' | 'gameId' | 'seatedAt' | 'profileId' | 'leftAt' | 'seatNumber'>;
+export type TableObservation = Pick<RecordingTable, 'gameId' | 'status' | 'maxSeats'> & { allocationCapacity: 6 | 8 | 10 };
+type Base<T extends string> = { protocol: 'management-commands-v1'; accountKey: string; operationId: string; type: T; playerSessionId: string };
+export type MoveCommand = Base<'session.move'> & { targetTableId: string; preferredSourceSeat: number; precondition: {
+  session: SessionObservation; sourceTable: TableObservation | null; targetTable: TableObservation;
+} };
+export type SeatCorrectionCommand = Base<'session.seat.correct'> & { seatNumber: number; precondition: { session: SessionObservation; table: TableObservation } };
+export type MovementCommand = MoveCommand | SeatCorrectionCommand;
+export type MovementCommandState = MovementShadowState;
+type SessionEffect = Pick<RecordingSession, 'id' | 'tableId' | 'gameId' | 'profileId' | 'seatedAt' | 'leftAt'> & { seatNumber: number };
+export type MoveDelta = { type: 'session.move'; normalization?: SeatNormalizationRecipe; session: SessionEffect & { sourceTableId: string; manualEdits: { tableId: string; seatNumber: string } };
+  tables: Array<Pick<RecordingTable, 'id' | 'gameId' | 'seatsFilled'>>; tableEvent: RecordingTableEvent & { type: 'Merged'; tableId: string; reason: 'player moved' } };
+export type SeatCorrectionDelta = { type: 'session.seat.correct'; normalization?: SeatNormalizationRecipe; session: SessionEffect & { manualEdits: { seatNumber: string } };
+  correction: MovementCorrection & { field: 'seatNumber'; note: 'Player session corrected' } };
+export type MovementDelta = MoveDelta | SeatCorrectionDelta;
+export type MovementFailure = { ok: false; code: 'COMMAND_ENTITY_CONFLICT' | 'COMMAND_ENTITY_MISSING' | 'COMMAND_CHECKPOINT_REQUIRED' };
+export type Transition<D> = MovementFailure | { ok: true; noop: true } | { ok: true; state: MovementCommandState; delta: D };
+export function moveSession(state: MovementCommandState, command: MoveCommand, clock: SeatClock): Transition<MoveDelta>;
+export function correctSessionSeat(state: MovementCommandState, command: SeatCorrectionCommand, clock: SeatClock): Transition<SeatCorrectionDelta>;
+export function tableStatusClass(status: GameStatus): 'selectable' | 'Closed' | 'Failed to Start' | undefined;

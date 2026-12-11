@@ -2,9 +2,11 @@
  * @vitest-environment jsdom
  */
 import type { Dispatch, SetStateAction } from 'react';
+import { Session } from 'node:inspector/promises';
 import { act } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppState, PlayerProfile, Tournament } from '../domain/types';
+import { waitForCapturedManagementSaves } from '../../tests/helpers/managementPendingSave';
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean;
@@ -65,6 +67,7 @@ vi.mock('./firebaseClubSync', () => ({
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const now = '2026-08-08T22:00:00.000Z';
+const inspectorSession = new Session();
 
 const getState = () => {
   if (!isAppState(harness.latestState)) throw new Error('Expected application state');
@@ -80,8 +83,13 @@ const invoke = async (name: string, ...args: unknown[]) => {
   const callback = getProp(name);
   if (typeof callback !== 'function') throw new Error(`Expected ${name} callback`);
   await act(async () => {
-    Reflect.apply(callback, undefined, args);
-    await Promise.resolve();
+    await Reflect.apply(callback, undefined, args);
+    // Tournament factories delegate persistence to App. Await that exact save
+    // boundary through its rendered root callback before invoking another action.
+    Reflect.set(globalThis, '__orbitTournamentRootHandler', getProp('openTournamentTv'));
+    const evaluated = await inspectorSession.post('Runtime.evaluate', { expression: 'globalThis.__orbitTournamentRootHandler' });
+    if (!evaluated.result.objectId) throw new Error('Expected the rendered root tournament callback');
+    await waitForCapturedManagementSaves(inspectorSession, evaluated.result.objectId);
   });
 };
 
@@ -119,6 +127,7 @@ const tournamentFixture = (): Tournament => ({
 
 describe('tournament mutation orchestration', () => {
   beforeAll(async () => {
+    inspectorSession.connect();
     vi.useFakeTimers();
     vi.setSystemTime(new Date(now));
     window.location.hash = '#tournaments';
@@ -144,6 +153,8 @@ describe('tournament mutation orchestration', () => {
   });
 
   afterAll(() => {
+    inspectorSession.disconnect();
+    Reflect.deleteProperty(globalThis, '__orbitTournamentRootHandler');
     act(() => harness.root?.unmount());
     vi.useRealTimers();
     vi.restoreAllMocks();

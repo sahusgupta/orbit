@@ -190,6 +190,10 @@ function createLocalStore(dependencies) {
     return { ...pending, accountKey: key, state };
   }
 
+  function hasPendingState(accountKey) {
+    return Boolean(getDatabase().accounts[sanitizeAccountKey(accountKey)]?.pendingSave);
+  }
+
   function writePendingState(pending) {
     validateStatePayload(pending.state);
     const accountKey = getAccountKeyFromState(pending.state);
@@ -389,6 +393,7 @@ function createLocalStore(dependencies) {
     getSmtpTransport,
     migrateLocalAccountToPilotAccess,
     readPendingState,
+    hasPendingState,
     readLegacyLocalDatabase,
     readLocalDatabase,
     sendReportEmail,

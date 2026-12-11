@@ -12,7 +12,8 @@ import {
   type BrowserStorage
 } from './browserStateRepository';
 
-import { BrowserManagementRecoveryError, type DesktopStatePersistence, type LocalBridgeStateResult, type ManagementPersistenceDependencies, type PilotAccessValidationResult } from './managementPersistenceContracts';
+import { BrowserManagementRecoveryError, type DesktopStatePersistence, type LocalBridgeStateResult, type ManagementPersistenceDependencies, type PilotAccessValidationResult, type ManagementSnapshotContext } from './managementPersistenceContracts';
+import { managementCommandProtocol } from '../../domain/managementCommands';
 
 type BrowserSaveResult = CheckpointResponse & {
   ok: boolean;
@@ -168,9 +169,9 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
     }
   };
 
-  const performBrowserSave = async (state: AppState): Promise<BrowserSaveResult> => {
+  const performBrowserSave = async (state: AppState, context?: ManagementSnapshotContext): Promise<BrowserSaveResult> => {
     const accountKey = getAccountKeyFromState(state);
-    const expectedRevision = bridgeRevisionByAccount.get(accountKey) ?? 0;
+    const expectedRevision = context?.expectedRevision ?? bridgeRevisionByAccount.get(accountKey) ?? 0;
     let mutationId = `browser:${globalThis.crypto.randomUUID()}`;
     const fullEnvelope = { state, expectedRevision, mutationId };
     const cap = await getCapabilities(state);
@@ -226,7 +227,7 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
       const result = await uploadCheckpoint(pending.state, { accountKey, expectedRevision: pending.expectedRevision, mutationId }, cap, async (path, body) => {
         const response = await dependencies.fetchState(`${dependencies.bridgeBaseUrl}${path}`, {
           method: body === undefined ? 'GET' : 'POST',
-          headers: { 'content-type': 'application/json', 'x-orbit-api-key': authKey },
+          headers: { 'content-type': 'application/json', 'x-orbit-api-key': authKey, 'x-orbit-management-protocol': managementCommandProtocol },
           body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30_000)
         });
         if (!response.ok) guidance = retryAfterMs(response);
@@ -259,7 +260,7 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
     }
     const response = await dependencies.fetchState(`${dependencies.bridgeBaseUrl}/state`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-orbit-mutation-id': mutationId, 'x-orbit-api-key': state.settings.pilotAccess?.authorizationCode || '' },
+      headers: { 'content-type': 'application/json', 'x-orbit-mutation-id': mutationId, 'x-orbit-api-key': state.settings.pilotAccess?.authorizationCode || '', 'x-orbit-management-protocol': managementCommandProtocol },
       body: JSON.stringify(fullEnvelope)
     });
     const payload = await response.json().catch(() => ({})) as {
@@ -284,13 +285,13 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
     };
   };
 
-  const publishStateToLocalBridge = (state: AppState): Promise<BrowserSaveResult> => {
+  const publishStateToLocalBridge = (state: AppState, context?: ManagementSnapshotContext): Promise<BrowserSaveResult> => {
     const accountKey = getAccountKeyFromState(state);
     const source = JSON.stringify(state);
     const flight = flightsByAccount.get(accountKey);
     if (flight) return flight.source === source ? flight.promise : Promise.resolve({ ok: false, path: 'browser-busy', accountKey,
       error: 'An earlier save is in progress. Wait for its result before accepting another change.' });
-    const promise = performBrowserSave(state).finally(() => {
+    const promise = performBrowserSave(state, context).finally(() => {
       if (flightsByAccount.get(accountKey)?.promise === promise) flightsByAccount.delete(accountKey);
     });
     flightsByAccount.set(accountKey, { source, promise });
@@ -369,7 +370,7 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
       bridgeRevisionByAccount.set(accountKey, record.revision);
       const protectedCanonical = rememberCanonical(accountKey, normalized);
       canonicalReadByAccount.set(accountKey, { revision: record.revision, state: protectedCanonical, sourceHash: manifestHash });
-      return { status: 'available', state: normalized };
+      return { status: 'available', state: normalized, revision: record.revision };
     }
     const response = await dependencies.fetchState(
       `${dependencies.bridgeBaseUrl}/state/${encodeURIComponent(accountKey)}`, { headers }
@@ -384,7 +385,7 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
       bridgeRevisionByAccount.set(record.accountKey, revision);
     }
     if (record.state) rememberCanonical(accountKey, record.state);
-    return { status: 'available', state: record.state };
+    return { status: 'available', state: record.state, ...(record.revision === undefined ? {} : { revision: Number(record.revision) }) };
   };
 
   const loadExistingStateForAccount = async (access: PilotAccess): Promise<AppState | null> => {
@@ -436,7 +437,7 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
     });
   };
 
-  const saveState = async (state: AppState): Promise<ManagementSaveResult> => {
+  const saveState = async (state: AppState, context?: ManagementSnapshotContext): Promise<ManagementSaveResult> => {
     const desktop = dependencies.getDesktopPersistence();
     if (desktop?.getPersistenceCapabilities && getManagementStatePayloadBytes(state) > maximumManagementStatePayloadBytes) {
       // Negotiate before IPC; the desktop still preserves pending work when
@@ -445,7 +446,7 @@ export const createBrowserManagementPersistence = (dependencies: ManagementPersi
     }
     const result: Awaited<ReturnType<DesktopStatePersistence['saveState']>> = desktop
       ? await desktop.saveState(state)
-      : await publishStateToLocalBridge(state).catch((error) => ({
+      : await publishStateToLocalBridge(state, context).catch((error) => ({
           ok: false,
           path: 'browser-local-storage',
           error: error instanceof Error ? error.message : 'Authoritative server save failed.'

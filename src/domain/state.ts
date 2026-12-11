@@ -1,3 +1,4 @@
+import { normalizeTableCap } from '../../apps/api/src/shared/managementSeatNormalization.mjs';
 import { resolveGameId } from '../lib/appCore';
 import { normalizePlayerSessionSeats } from '../lib/seatNormalization';
 import { decodeVenueCoordinate } from './venueCoordinate';
@@ -7,7 +8,6 @@ import type {
   InterestStatus,
   PersistedAppState,
   PlayerProfile,
-  TableCap,
   Tournament,
   TournamentLevel,
   TournamentPayout
@@ -46,12 +46,7 @@ export const defaultTournamentPayouts = (): TournamentPayout[] => [
   { place: 3, percent: 20 }
 ];
 
-export const normalizeTableCap = (value?: number): TableCap => {
-  if (value === 6 || value === 8 || value === 10) return value;
-  if (!value || value <= 6) return 6;
-  if (value <= 8) return 8;
-  return 10;
-};
+export { normalizeTableCap } from '../../apps/api/src/shared/managementSeatNormalization.mjs';
 
 const legacyStatusMap: Record<string, InterestStatus> = {
   'In Room': 'Arrived',

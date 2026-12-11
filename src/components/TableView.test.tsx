@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getTimerStatusFromSeconds } from '../lib/appCore';
 import type { BuyInLog, GameConfig, GameSession, PlayerSession } from '../domain/types';
+import type { MutationActionCallbackResult, ManagementMutationResult } from '../application/management/mutationResult';
 import TableView, { getTableDisplayPreferencesStorageKey } from './TableView';
 
 declare global {
@@ -71,9 +72,11 @@ const formatTimeLeft = (seconds: number) => {
 };
 
 type HarnessProps = {
+  syncStatus?: React.ComponentProps<typeof TableView>['syncStatus'];
+  pendingPlayerSessionIds?: ReadonlySet<string>;
   isTimeCollection: boolean;
   tableSessionOverride?: GameSession;
-  onAddPlayerTime?: (session: PlayerSession, minutes: number) => void;
+  onAddPlayerTime?: (session: PlayerSession, minutes: number) => MutationActionCallbackResult;
   onOpenSeatPicker?: (session: GameSession, requestedSeatNumber?: number) => void;
   timePlayers: Array<{
     playerSession: PlayerSession;
@@ -84,6 +87,8 @@ type HarnessProps = {
 };
 
 function Harness({
+  syncStatus,
+  pendingPlayerSessionIds,
   isTimeCollection,
   tableSessionOverride = tableSession,
   onAddPlayerTime = vi.fn(),
@@ -95,6 +100,7 @@ function Harness({
 
   return (
     <TableView
+      syncStatus={syncStatus}
       tableGame={tableGame}
       tableSession={{ ...tableSessionOverride, collectionMode: isTimeCollection ? 'Time' : 'Drop' }}
       seatedPlayers={timePlayers.map((item) => item.playerSession)}
@@ -111,6 +117,7 @@ function Harness({
       }]}
       tableBuyInRows={[{ entry: buyIn, seatNumber: 3 }]}
       tableTimePlayers={timePlayers}
+      pendingPlayerSessionIds={pendingPlayerSessionIds}
       pokerTablePlayers={timePlayers.map((item) => ({
         id: item.playerSession.id,
         name: item.playerSession.playerName,
@@ -162,6 +169,15 @@ afterEach(() => {
 });
 
 describe('TableView progressive disclosure', () => {
+  it('retains a persistent pending indicator and recovery action in the immersive view', () => {
+    const review = vi.fn();
+    const container = renderHarness({ isTimeCollection: true, timePlayers: [],
+      syncStatus: { saveState: 'saved', syncLabel: '1 update pending', syncWarning: true, onReviewSync: review } });
+    const status = container.querySelector('.table-view-topbar .orbit-sync-state');
+    expect(status?.textContent).toContain('1 update pending'); expect(status?.textContent).not.toContain('Server saved');
+    act(() => status?.querySelector<HTMLButtonElement>('button')?.click()); expect(review).toHaveBeenCalledOnce();
+    expect(container.querySelector('[aria-label="Back to floor"]')).not.toBeNull();
+  });
   it('opens a focused settings popup and persists table theme, format, blinds, and seat timer choices', () => {
     const container = renderHarness({
       isTimeCollection: true,
@@ -345,6 +361,36 @@ describe('TableView progressive disclosure', () => {
     expect(sessionDrawer?.querySelector('article.neutral small')?.textContent).toBe('At table');
     expect(sessionDrawer?.querySelector('article.yellow em')?.textContent).toBe('10:00');
     expect(sessionDrawer?.querySelector('article.yellow small')?.textContent).toBe('Approaching');
+  });
+
+  it('blocks expired-timer purchases only for the session with retained pending work', () => {
+    const onAddPlayerTime = vi.fn();
+    const other = { ...playerSession, id: 'other-session', playerName: 'Other Player', seatNumber: 4 };
+    const container = renderHarness({ isTimeCollection: true, onAddPlayerTime, pendingPlayerSessionIds: new Set([playerSession.id]),
+      timePlayers: [playerSession, other].map((session) => ({ playerSession: session, remainingSeconds: 0, elapsedSeconds: 3600, hasTimer: true })) });
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Timers, 2 due"]')?.click());
+    const pending = document.querySelector<HTMLButtonElement>('[aria-label="Add 30 minutes to Alex Rivera"]');
+    const available = document.querySelector<HTMLButtonElement>('[aria-label="Add 30 minutes to Other Player"]');
+    expect(pending?.disabled).toBe(true); expect(available?.disabled).toBe(false);
+    act(() => { pending?.click(); available?.click(); });
+    expect(onAddPlayerTime).toHaveBeenCalledExactlyOnceWith(other, 30);
+  });
+
+  it('keeps preset buttons busy through asynchronous admission and confirmation, then exposes an actionable rejection', async () => {
+    let finish: ((value: ManagementMutationResult) => void) | undefined;
+    const onAddPlayerTime = vi.fn(() => new Promise<ManagementMutationResult>((resolve) => { finish = resolve; }));
+    const container = renderHarness({ isTimeCollection: true, onAddPlayerTime,
+      timePlayers: [{ playerSession, remainingSeconds: 0, elapsedSeconds: 3600, hasTimer: true }] });
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Timers, 1 due"]')?.click());
+    const thirty = document.querySelector<HTMLButtonElement>('[aria-label="Add 30 minutes to Alex Rivera"]');
+    const sixty = document.querySelector<HTMLButtonElement>('[aria-label="Add 60 minutes to Alex Rivera"]');
+    act(() => { thirty?.click(); sixty?.click(); });
+    expect(onAddPlayerTime).toHaveBeenCalledExactlyOnceWith(playerSession, 30);
+    expect(thirty?.disabled).toBe(true); expect(sixty?.disabled).toBe(true);
+    if (!finish) throw new Error('Expected pending preset time purchase.');
+    await act(async () => finish?.({ ok: false, status: 'save-failed', error: 'The original time purchase needs review.' }));
+    expect(thirty?.disabled).toBe(false); expect(sixty?.disabled).toBe(false);
+    expect(document.querySelector('.table-time-drawer [role="alert"]')?.textContent).toBe('The original time purchase needs review.');
   });
 
   it('offers inline time extensions only after a timer has expired', () => {

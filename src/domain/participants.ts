@@ -1,6 +1,7 @@
 import { resolveProfileForReference } from '../lib/profileRelationships';
 import { getDemand } from './operations';
 import type { AppState, Interest, InterestStatus, PlayerProfile } from './types';
+import { inactiveInterestStatuses as sharedInactiveInterestStatuses } from '../../apps/api/src/shared/managementClubEntry.mjs';
 
 export type ParticipantCandidate = {
   id: string;
@@ -24,7 +25,7 @@ export const lacksParticipantInterest = (
 ): candidate is ParticipantCandidateWithoutInterest => candidate.interest === undefined;
 
 export const activeInterestStatuses: InterestStatus[] = ['Interested', 'Confirmed Coming', 'Arrived'];
-export const inactiveInterestStatuses: InterestStatus[] = ['Declined', 'No-Show', 'Left Before Seated', 'Removed'];
+export const inactiveInterestStatuses: InterestStatus[] = sharedInactiveInterestStatuses;
 
 export const getProfileForInterest = (interest: Interest, profiles: PlayerProfile[]) =>
   resolveProfileForReference(interest, profiles);

@@ -332,6 +332,8 @@ describe('floor collection projections', () => {
     await act(async () => {
       await import('../main');
       await import('./FloorRoomMap');
+      await import('./FloorUtilities');
+      await import('./FloorWaitlist');
       await import('./FloorClassicOverview');
       await import('./PokerTable');
     });
@@ -429,8 +431,12 @@ describe('floor collection projections', () => {
     expect(document.querySelector('.floor-classic-table h3')?.textContent).toBe('Main Table');
     expect(classicButton?.getAttribute('aria-pressed')).toBe('true');
     const persistedStateKey = localStorage.getItem('table-manager-state-v1:last-account');
-    const classicState = JSON.parse(localStorage.getItem(persistedStateKey ?? '') ?? '{}');
-    expect(classicState.settings?.showPlayerGrid).toBe(false);
+    await act(async () => {
+      await vi.waitFor(() => {
+        const classicState = JSON.parse(localStorage.getItem(persistedStateKey ?? '') ?? '{}');
+        expect(classicState.settings?.showPlayerGrid).toBe(false);
+      });
+    });
 
     await act(async () => {
       graphicButton?.click();
@@ -439,6 +445,9 @@ describe('floor collection projections', () => {
     expect(document.querySelector('.floor-room-map h2')?.textContent).toBe('Room map');
     expect(document.querySelector('.floor-classic-overview')).toBeNull();
     expect(graphicButton?.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => {
+      await vi.waitFor(() => expect(JSON.parse(localStorage.getItem(persistedStateKey ?? '') ?? '{}').settings?.showPlayerGrid).toBe(true));
+    });
   });
 
   it('renders canonical waitlist details without incidental mutations and removes the selected entry', async () => {
@@ -461,7 +470,7 @@ describe('floor collection projections', () => {
     expect(getButtonLabels(initialCard!)).toEqual(['Select + Start', 'Failed']);
 
     const waitlistTrigger = document.querySelector<HTMLButtonElement>('.waitlist-icon-trigger');
-    act(() => waitlistTrigger?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await act(async () => { waitlistTrigger?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
 
     const waitlistRows = Array.from(document.querySelectorAll('.waitlist-popup-row'));
     expect(waitlistRows.map((row) => row.querySelector('strong')?.textContent)).toEqual([
@@ -582,6 +591,13 @@ describe('floor collection projections', () => {
     ))).toBe(false);
     expect(globalThis.confirm).toHaveBeenCalledWith('Remove this interest entry?');
     expect(document.body.textContent).not.toContain('Bob Interested');
+    await act(async () => {
+      await vi.waitFor(() => {
+        const key = localStorage.getItem('table-manager-state-v1:last-account');
+        const saved = JSON.parse(localStorage.getItem(key ?? '') ?? '{}');
+        expect(saved.interests.some((interest: { id: string }) => interest.id === 'interest-bob')).toBe(false);
+      });
+    });
 
     act(() => {
       stateSetter((current: unknown) => {
@@ -658,10 +674,11 @@ describe('floor collection projections', () => {
     expect(cashOutSeat?.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(cashOutSeat);
     act(() => cashOutSeat?.click());
-    act(() => {
+    await act(async () => {
       Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
         .find((button) => button.textContent?.trim() === 'Cash out and leave table')
         ?.click();
+      await import('./CashOutDialog');
     });
 
     const cashOutAmount = document.querySelector<HTMLInputElement>('.cash-out-modal input[type="number"]');

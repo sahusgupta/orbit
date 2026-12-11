@@ -243,9 +243,15 @@ for (const file of files) {
     if (under(file, 'electron') && target.startsWith('src/')) {
       addViolation(file, dependency, 'Electron process modules must not import renderer source');
     }
+    if (under(file, 'apps/api/src/shared') && !target.startsWith('apps/api/src/shared/')) {
+      addViolation(file, dependency, 'shared domain primitives must not import runtime boundaries');
+    }
   }
 
   for (const dependency of externalImports.get(file)) {
+    if (under(file, 'apps/api/src/shared')) {
+      addViolation(file, dependency, 'shared domain primitives must remain platform-neutral');
+    }
     if (under(file, 'player-app/src/domain') && /^(firebase(?:\/|$)|react(?:\/|$)|react-native(?:\/|$)|expo-|@expo\/)/.test(dependency)) {
       addViolation(file, dependency, 'Player domain must remain platform-neutral');
     }

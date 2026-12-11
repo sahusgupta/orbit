@@ -38,6 +38,28 @@ function firestoreOrderHarness() {
 }
 
 describe('state-save duplicate recovery with real Firestore ordering', () => {
+  it('atomically records terminal command results and a no-op protocol gate without rewriting state or publication', async () => {
+    const { state, documents } = firestoreOrderHarness();
+    const incoming = { games: [], sessions: [], playerSessions: [], profiles: [],
+      settings: { clubAccount: { clubName: 'Release QA', email: 'release@example.test' } } };
+    const accountKey = 'release-example.test';
+    await state.saveState(incoming, { expectedRevision: 0, mutationId: 'before-terminal' });
+    const terminal = { ok: true, status: 'committed', revision: 1, noop: true };
+    const options = { expectedRevision: 1, mutationId: 'terminal-operation', globalMutationScope: 'terminal-command',
+      globalMutationFingerprint: 'immutable-command', activateManagementProtocol: 'management-commands-v1',
+      transactionPrecondition: async ({ transaction, currentRevision }) => {
+        expect(currentRevision).toBe(1);
+        expect(await transaction.getDocument(state.accountPath(accountKey))).toMatchObject({ revision: 1 });
+        return { terminalResult: terminal };
+      } };
+    const beforeCount = documents.size;
+    await expect(state.saveState(incoming, options)).resolves.toMatchObject({ revision: 1, duplicate: false, terminal: true, idempotencyResult: terminal });
+    expect(documents.size).toBe(beforeCount + 1);
+    expect(documents.get(state.accountPath(accountKey))).toMatchObject({ revision: 1, managementWriteProtocol: 'management-commands-v1' });
+    await expect(state.saveState(incoming, options)).resolves.toMatchObject({ revision: 1, duplicate: true, idempotencyResult: terminal });
+    expect(documents.size).toBe(beforeCount + 1);
+  });
+
   it('reads checkpoint ownership and preserves its fingerprint before the first authoritative write', async () => {
     const { state, documents } = firestoreOrderHarness();
     const accountKey = 'release-example.test';

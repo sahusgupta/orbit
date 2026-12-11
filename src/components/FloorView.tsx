@@ -1,6 +1,6 @@
-import { mutationActionError, type MutationActionCallbackResult } from '../application/management/mutationResult';
+import type { MutationActionCallbackResult } from '../application/management/mutationResult';
 import * as Dialog from '@radix-ui/react-dialog';
-import { lazy, Suspense, useRef, useState, type Dispatch, type FormEvent, type ReactElement, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { lazy, Suspense, useRef, type Dispatch, type FormEvent, type ReactElement, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import { ChevronDown, ChevronUp, Eye, LayoutDashboard, LayoutGrid, List, MoreHorizontal, Plus, Users, WalletCards, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
 import { Button } from './ui/button';
@@ -41,6 +41,7 @@ import type {
 } from '../features/floor/floorWorkspace';
 
 const FloorUtilities = lazy(() => import('./FloorUtilities'));
+const FloorWaitlist = lazy(() => import('./FloorWaitlist'));
 const FloorRoomMap = lazy(() => import('./FloorRoomMap'));
 const FloorClassicOverview = lazy(() => import('./FloorClassicOverview'));
 const PokerTable = lazy(() => import('./PokerTable'));
@@ -116,6 +117,8 @@ type FloorViewProps = {
   togglePanel: (panel: string) => void;
   seatInterestAtTable: (interest: Interest, tableId?: string, seatNumber?: number) => MutationActionCallbackResult;
   updateInterest: (id: string, patch: Partial<Interest>) => void;
+  pendingInterestIds?: ReadonlySet<string>;
+  pendingPlayerSessionIds?: ReadonlySet<string>;
   deleteInterest: (id: string) => void;
   openTableView: (sessionId: string) => void;
   openSeatPicker: (session: GameSession, requestedSeatNumber?: number) => void;
@@ -129,8 +132,8 @@ type FloorViewProps = {
   useSavedPlayerTime: (playerSession: PlayerSession, minutes: number) => MutationActionCallbackResult;
   addBuyIn: (playerSession: PlayerSession, amountOverride?: number, noteOverride?: string) => MutationActionCallbackResult;
   requestPlayerCashOut: (playerSession: PlayerSession) => void;
-  changePlayerSeat: (playerSession: PlayerSession, seatNumber: number) => void;
-  movePlayerToTable: (playerSession: PlayerSession, targetTableId: string) => void;
+  changePlayerSeat: (playerSession: PlayerSession, seatNumber: number) => MutationActionCallbackResult;
+  movePlayerToTable: (playerSession: PlayerSession, targetTableId: string) => MutationActionCallbackResult;
   setTableCollectionMode: (sessionId: string, mode: 'Time' | 'Drop') => void;
   updateSessionTimestamp: (id: string, key: 'startedAt' | 'endedAt', value: string) => void;
   assignDealer: (session: GameSession) => void;
@@ -167,7 +170,6 @@ export default function FloorView(props: FloorViewProps) {
     addTableDrop, failFormingGame, addPhysicalTable, addSession, setFloorViewMode, clearTable,
     deleteTable, mergeTable, addInterest, checkInProfileFromSearch
   } = props;
-  const [waitlistSeatError, setWaitlistSeatError] = useState('');
   const floorLayoutStorageKey = getFloorLayoutStorageKey(getAccountKeyFromState(state));
   const waitingCount = state.interests.filter((interest) => activeInterestStatuses.includes(interest.status)).length;
   const currentTablesTriggerRef = useRef<HTMLButtonElement>(null);
@@ -249,88 +251,11 @@ export default function FloorView(props: FloorViewProps) {
           }}><Plus size={18} /> Add player</button>
         </div>
       </header>
-        <Dialog.Portal>
-          <Dialog.Overlay className="waitlist-popup-overlay" />
-          <Dialog.Content className="waitlist-popup-content">
-            {waitlistSeatError ? <p role="alert" className="seat-picker-error">{waitlistSeatError}</p> : null}
-            <div className="waitlist-popup-header">
-              <div>
-                <Dialog.Title className="waitlist-popup-title">Waitlist</Dialog.Title>
-                <Dialog.Description className="waitlist-popup-description">{waitingCount} {waitingCount === 1 ? 'player is' : 'players are'} waiting for a table.</Dialog.Description>
-              </div>
-              <Dialog.Close asChild><button className="icon-button" aria-label="Close waitlist" title="Close waitlist"><X size={18} /></button></Dialog.Close>
-            </div>
-            <div className="waitlist-popup-list" aria-label="Waiting players" role="region" tabIndex={0}>
-              {waitingCount ? state.interests
-                .filter((interest) => activeInterestStatuses.includes(interest.status))
-                .sort((left, right) => left.interestedAt.localeCompare(right.interestedAt))
-                .map((interest) => {
-                  const game = state.games.find((item) => item.id === interest.gameId);
-                  const openTables = state.sessions.filter(
-                    (session) =>
-                      session.gameId === interest.gameId &&
-                      session.status !== 'Closed' &&
-                      session.status !== 'Failed to Start' &&
-                      getAvailableSeatNumber(session) !== undefined
-                  );
-                  return <article className="waitlist-popup-row" key={interest.id}>
-                    <div>
-                      <strong>{interest.playerName}</strong>
-                      <span>{game?.name ?? 'Unknown game'} · {interest.status === 'Confirmed Coming' ? 'Coming' : interest.status === 'Arrived' ? 'Here' : interest.status}</span>
-                      {interest.expectedArrivalTime ? <span>Expected at {interest.expectedArrivalTime}</span> : null}
-                      {interest.availabilityStartTime ? <span>Available {interest.availabilityStartTime}{interest.availabilityEndTime ? `–${interest.availabilityEndTime}` : ''}</span> : null}
-                      <small className="waitlist-popup-timing">
-                        Joined {formatClock(interest.interestedAt)} ({minutesSince(interest.interestedAt)}m)
-                        {interest.manualEdits?.interestedAt ? <em className="edited-marker">edited</em> : null}
-                      </small>
-                      {interest.arrivedAt ? (
-                        <small className="waitlist-popup-timing">
-                          Arrived {formatClock(interest.arrivedAt)} ({minutesSince(interest.arrivedAt)}m)
-                          {interest.manualEdits?.arrivedAt ? <em className="edited-marker">edited</em> : null}
-                        </small>
-                      ) : null}
-                    </div>
-                    <div className="waitlist-popup-actions">
-                      {interest.status === 'Arrived' ? (
-                        openTables.length ? (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button className="secondary-button waitlist-seat-button" type="button">Seat at table</button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="waitlist-action-menu">
-                              {openTables.map((session) => (
-                                <DropdownMenuItem
-                                  key={session.id}
-                                  onSelect={() => {
-                                    setWaitlistSeatError('');
-                                    void Promise.resolve(seatInterestAtTable(interest, session.id)).then((result) => {
-                                      const error = mutationActionError(result);
-                                      setWaitlistSeatError(error);
-                                      if (!error) setWaitlistPopupOpen(false);
-                                    }).catch(() => setWaitlistSeatError('This seating action could not be saved. Check the club connection and retry.'));
-                                  }}
-                                >
-                                  {session.label} · {session.maxSeats - getActivePlayerSessionsForTable(state, session.id).length} open
-                                </DropdownMenuItem>
-                              ))}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        ) : <span className="waitlist-no-table">No open table</span>
-                      ) : (
-                        <button className="secondary-button waitlist-arrive-button" onClick={() => updateInterest(interest.id, { status: 'Arrived' })}>
-                          Mark arrived
-                        </button>
-                      )}
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild><button className="icon-button" aria-label={`Actions for ${interest.playerName}`}><MoreHorizontal size={17} /></button></DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="waitlist-action-menu"><DropdownMenuItem onSelect={() => deleteInterest(interest.id)}>Remove from waitlist</DropdownMenuItem></DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                  </article>;
-                }) : <div className="waitlist-popup-empty"><strong>No one is waiting</strong><span>New interest will appear here.</span></div>}
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
+        {waitlistPopupOpen && <Suspense fallback={null}><FloorWaitlist state={state} waitingCount={waitingCount}
+          pendingInterestIds={props.pendingInterestIds} getAvailableSeatNumber={getAvailableSeatNumber}
+          getActivePlayerSessionsForTable={getActivePlayerSessionsForTable} formatClock={formatClock} minutesSince={minutesSince}
+          seatInterestAtTable={seatInterestAtTable} updateInterest={updateInterest} deleteInterest={deleteInterest} setOpen={setWaitlistPopupOpen}
+        /></Suspense>}
       </Dialog.Root>
 
       <div className="floor-room-workspace">
@@ -462,6 +387,7 @@ export default function FloorView(props: FloorViewProps) {
                   );
                   return {
                     id: playerSession.id,
+                    recordingPending: props.pendingPlayerSessionIds?.has(playerSession.id),
                     seatNumber: playerSession.seatNumber ?? index + 1,
                     name: playerSession.playerName,
                     membershipId: playerSession.profileId ?? playerSession.id.slice(0, 8),
@@ -625,11 +551,11 @@ export default function FloorView(props: FloorViewProps) {
                               }}
                               onChangeSeat={(playerId, seatNumber) => {
                                 const playerSession = seatedPlayers.find((player) => player.id === playerId);
-                                if (playerSession) changePlayerSeat(playerSession, seatNumber);
+                                return playerSession ? changePlayerSeat(playerSession, seatNumber) : undefined;
                               }}
                               onMovePlayer={(playerId, targetTableId) => {
                                 const playerSession = seatedPlayers.find((player) => player.id === playerId);
-                                if (playerSession) movePlayerToTable(playerSession, targetTableId);
+                                return playerSession ? movePlayerToTable(playerSession, targetTableId) : undefined;
                               }}
                             />
                           </Suspense>
