@@ -93,7 +93,8 @@ function harness() {
     compactManagementUsageTelemetry, getManagementStatePayloadBytes, getManagementStatePayloadError,
     getManagementStatePayloadContributions: () => [], mutationDiagnostic: vi.fn(),
     createManagementUndoEntry: () => null, setUndoAction: vi.fn(), staffSelectionAttemptRef: { current: 0 }, setTrustedStaffSession: vi.fn(),
-    setState: vi.fn(), setSaveStatus, saveManagementState, managementSaveOutcome
+    setState: vi.fn(), setSaveStatus, saveManagementState, managementSaveOutcome,
+    commandSync: { getSession: () => undefined, getSnapshotContext: () => undefined }
   });
   let nextId = 0;
   const start = compose('startSessionWithPlayers', {

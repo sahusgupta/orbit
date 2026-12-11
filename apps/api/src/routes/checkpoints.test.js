@@ -13,6 +13,7 @@ const { handleApiError } = require('../http/middleware.js');
 const connection = require('../db/connection.js');
 const stateStore = require('../db/state.js');
 const { checkpointLimits } = require('../db/checkpoints.js');
+const { managementLimits } = require('../db/managementProtocol.js');
 const credential = 'synthetic-checkpoint-http-key';
 let server;
 let baseUrl;
@@ -25,6 +26,8 @@ const request = (path, body, authenticated = true) => fetch(`${baseUrl}${path}`,
 
 beforeEach(async () => {
   await connection.resetDatabaseForTests();
+  vi.stubEnv('ORBIT_MANAGEMENT_COMMANDS_ACCOUNTS', '');
+  vi.stubEnv('ORBIT_MANAGEMENT_PROFILE_CHECK_IN_ACCOUNTS', '');
   vi.stubEnv('ORBIT_MACHINE_CREDENTIALS_JSON', JSON.stringify([{
     id: 'checkpoint-http', key: credential, accountKey: 'checkpoint-http', scopes: ['client:write'], expiresAt: '2099-01-01T00:00:00Z'
   }]));
@@ -50,7 +53,8 @@ afterEach(async () => {
 describe('authenticated checkpoint HTTP boundary', () => {
   it('negotiates before the legacy preflight, transfers a large retained venue, and recovers it with bounded envelopes', async () => {
     const capabilities = await (await request('/state/capabilities')).json();
-    expect(capabilities).toEqual({ ok: true, checkpoint: checkpointLimits });
+    expect(capabilities).toEqual({ ok: true, checkpoint: checkpointLimits, commands: { enabled: false, ...managementLimits,
+      types: { 'waitlist.arrive': { enabled: false, onlineOnly: false }, 'profile.checkIn': { enabled: false, onlineOnly: true } } } });
     const state = {
       games: [], sessions: [{ id: 'session', status: 'Running' }], playerSessions: [], profiles: [],
       playerLedger: [{ id: 'historic', amount: 125, note: '♠'.repeat(710_000) }, { id: 'new-action', amount: 10 }],
@@ -101,6 +105,21 @@ describe('authenticated checkpoint HTTP boundary', () => {
     expect((await request(`/state/checkpoints/${'a'.repeat(64)}/finalize`, { accountKey: 'another-tenant' })).status).toBe(403);
     const unsupported = await request('/state/checkpoints', { accountKey: 'checkpoint-http', protocol: 'unsupported' });
     expect(unsupported.status).toBe(426);
+  });
+
+  it('advertises additive per-type permissions from the authenticated tenant and two default-off allowlists', async () => {
+    vi.stubEnv('ORBIT_MANAGEMENT_COMMANDS_ACCOUNTS', 'checkpoint-http');
+    let capabilities = await (await request('/state/capabilities')).json();
+    expect(capabilities).toMatchObject({ commands: { enabled: true, types: {
+      'waitlist.arrive': { enabled: true, onlineOnly: false }, 'profile.checkIn': { enabled: false, onlineOnly: true }
+    } } });
+    vi.stubEnv('ORBIT_MANAGEMENT_PROFILE_CHECK_IN_ACCOUNTS', 'checkpoint-http');
+    capabilities = await (await request('/state/capabilities?accountKey=foreign-club')).json();
+    expect(capabilities).toMatchObject({ commands: { types: { 'profile.checkIn': { enabled: true, onlineOnly: true } } } });
+    vi.stubEnv('ORBIT_MANAGEMENT_COMMANDS_ACCOUNTS', '');
+    expect(await (await request('/state/capabilities')).json()).toMatchObject({ commands: { enabled: false, types: {
+      'waitlist.arrive': { enabled: false }, 'profile.checkIn': { enabled: false }
+    } } });
   });
 
   it('limits the full request envelope and rejects compressed transfer before allocating decompressed snapshots', async () => {

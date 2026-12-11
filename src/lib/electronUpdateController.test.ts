@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url);
 type UpdateController = {
   broadcastStatus: (status: unknown) => void;
   getStatus: () => unknown;
-  handleRendererStateFlush: (requestId: string, state: unknown) => Promise<{ ok: boolean }>;
+  handleRendererStateFlush: (requestId: string, state: unknown, context?: { expectedRevision: number }) => Promise<{ ok: boolean }>;
   installDownloadedUpdate: () => Promise<{ ok: boolean; error?: string }>;
   preserveRendererState: () => Promise<boolean>;
   start: () => void;
@@ -51,6 +51,16 @@ function baseDependencies(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Electron update controller', () => {
+  it('preserves and flushes a canonical snapshot with the originating window revision', async () => {
+    const preserveStateForUpdate = vi.fn(() => ({ ok: true }));
+    const saveStateToApi = vi.fn().mockResolvedValue({ ok: true });
+    const controller = createUpdateController(baseDependencies({ preserveStateForUpdate, saveStateToApi }));
+    const state = { games: [], sessions: [], playerSessions: [], settings: {} };
+    const context = { expectedRevision: 8 };
+    await expect(controller.handleRendererStateFlush('canonical-flush', state, context)).resolves.toEqual({ ok: true });
+    expect(preserveStateForUpdate).toHaveBeenCalledWith(state, context);
+    expect(saveStateToApi).toHaveBeenCalledWith(state, undefined, context);
+  });
   it('broadcasts update status only to live renderer windows', () => {
     const liveSend = vi.fn();
     const destroyedSend = vi.fn();
@@ -311,6 +321,79 @@ describe('Electron update controller', () => {
       message: 'later check failed',
       updateReady: true
     });
+  });
+
+  it.each([
+    { event: 'checking-for-update', payload: undefined },
+    { event: 'update-available', payload: { version: '3.0.0' } },
+    { event: 'update-not-available', payload: { version: '1.0.0' } },
+    { event: 'download-progress', payload: { percent: 20 } }
+  ])('keeps a downloaded update actionable after a late $event event', ({ event, payload }) => {
+    const autoUpdater = Object.assign(createEmitter(), {
+      checkForUpdatesAndNotify: vi.fn().mockResolvedValue(undefined),
+      quitAndInstall: vi.fn()
+    });
+    const controller = createUpdateController(baseDependencies({ autoUpdater }));
+    controller.start();
+    autoUpdater.listeners.get('update-downloaded')?.({ version: '2.0.0' });
+
+    autoUpdater.listeners.get(event)?.(payload);
+
+    expect(controller.getStatus()).toEqual({ state: 'downloaded', version: '2.0.0', requiresUserApproval: true });
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('pauses periodic checks while the downloaded update awaits installation or preservation retry', async () => {
+    const autoUpdater = Object.assign(createEmitter(), {
+      checkForUpdatesAndNotify: vi.fn().mockResolvedValue(undefined),
+      quitAndInstall: vi.fn()
+    });
+    let intervalCallback: (() => void) | undefined;
+    const controller = createUpdateController(baseDependencies({
+      autoUpdater,
+      setIntervalImpl: (callback: () => void) => { intervalCallback = callback; return 84; }
+    }));
+    controller.start();
+    autoUpdater.listeners.get('update-downloaded')?.({ version: '2.0.0' });
+    intervalCallback?.();
+    expect(autoUpdater.checkForUpdatesAndNotify).toHaveBeenCalledOnce();
+
+    await expect(controller.installDownloadedUpdate()).resolves.toMatchObject({ ok: false });
+    intervalCallback?.();
+    autoUpdater.listeners.get('checking-for-update')?.();
+    expect(autoUpdater.checkForUpdatesAndNotify).toHaveBeenCalledOnce();
+    expect(controller.getStatus()).toMatchObject({ state: 'error', updateReady: true });
+  });
+
+  it('retains preservation and installation status when late updater events arrive', async () => {
+    const autoUpdater = Object.assign(createEmitter(), {
+      checkForUpdatesAndNotify: vi.fn().mockResolvedValue(undefined),
+      quitAndInstall: vi.fn()
+    });
+    const floorWindow = { isDestroyed: () => false, webContents: { send: vi.fn() } };
+    let intervalCallback: (() => void) | undefined;
+    const controller = createUpdateController(baseDependencies({
+      autoUpdater,
+      getFloorWindow: () => floorWindow,
+      getAllWindows: () => [floorWindow],
+      setIntervalImpl: (callback: () => void) => { intervalCallback = callback; return 84; }
+    }));
+    controller.start();
+    autoUpdater.listeners.get('update-downloaded')?.({ version: '2.0.0' });
+    const installation = controller.installDownloadedUpdate();
+
+    autoUpdater.listeners.get('checking-for-update')?.();
+    intervalCallback?.();
+    expect(controller.getStatus()).toEqual({ state: 'preserving-state' });
+    expect(autoUpdater.checkForUpdatesAndNotify).toHaveBeenCalledOnce();
+
+    await controller.handleRendererStateFlush('flush-001', { games: [], sessions: [], playerSessions: [], settings: {} });
+    await expect(installation).resolves.toEqual({ ok: true });
+    autoUpdater.listeners.get('update-available')?.({ version: '3.0.0' });
+    autoUpdater.listeners.get('download-progress')?.({ percent: 40 });
+    intervalCallback?.();
+    expect(controller.getStatus()).toEqual({ state: 'installing' });
+    expect(autoUpdater.checkForUpdatesAndNotify).toHaveBeenCalledOnce();
   });
 
   it('does not expose a duplicate install action while state preservation is in progress', async () => {

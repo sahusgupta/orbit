@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { AppState } from '../../../domain/types';
 import { saveBrowserManagementState } from '../../../app/persistence/browserStateRepository';
 import { getAccountKeyFromAccess, isFutureDate, safeAccountKeyPart } from '../../../domain/licensing';
@@ -11,13 +11,17 @@ type ManagementPilotAccessRefreshOptions = {
   getCurrentState: () => AppState;
   setState: Dispatch<SetStateAction<AppState>>;
   state: AppState;
+  canMirrorState?: () => boolean;
 };
 
 export const useManagementPilotAccessRefresh = ({
   getCurrentState,
   setState,
-  state
+  state,
+  canMirrorState = () => true
 }: ManagementPilotAccessRefreshOptions) => {
+  const mirrorAdmission = useRef(canMirrorState);
+  mirrorAdmission.current = canMirrorState;
   useEffect(() => {
     const access = state.settings.pilotAccess;
     const validatePilotAccess = getManagementPilotAccessValidator();
@@ -29,6 +33,7 @@ export const useManagementPilotAccessRefresh = ({
       let result = await validatePilotAccess(access).catch(() => null);
       if (cancelled || !result) return;
       if (!result.managed) {
+        if (!mirrorAdmission.current()) return;
         // One-time migration: publishing the already activated signed key lets the
         // API register it without asking the venue to load a replacement file.
         const currentState = getCurrentState();
@@ -71,9 +76,12 @@ export const useManagementPilotAccessRefresh = ({
             }
           }
         };
-        saveBrowserManagementState(next);
-        // The refreshed value is already durable in browser storage; desktop mirroring is best-effort here.
-        saveDesktopManagementState(next)?.catch(() => undefined);
+        if (mirrorAdmission.current()) {
+          saveBrowserManagementState(next);
+          // An eligible legacy surface may mirror the renewed access; command
+          // projections must never enter the full-state persistence path.
+          saveDesktopManagementState(next)?.catch(() => undefined);
+        }
         return next;
       });
     };

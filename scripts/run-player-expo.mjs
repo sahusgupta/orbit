@@ -39,7 +39,7 @@ function inspectResolvedConfig() {
   assert.equal(publicConfig.version, '1.0.0');
   assert.equal(publicConfig.sdkVersion, '58.0.0', 'The reviewed SDK 58 runtime always uses the New Architecture');
   const reactNativePackage = JSON.parse(fs.readFileSync(path.join(playerRoot, 'node_modules', 'react-native', 'package.json'), 'utf8'));
-  assert.equal(reactNativePackage.version, '0.88.1', 'Native App Check must use the reviewed New Architecture-only runtime');
+  assert.equal(reactNativePackage.version, '0.88.2', 'Native App Check must use the reviewed New Architecture-only runtime');
   assert.equal(publicConfig.newArchEnabled, undefined, 'SDK 58 must not configure the removed architecture option');
   assert.equal(publicConfig.ios?.bundleIdentifier, 'com.caminuslabs.orbit');
   assert.equal(publicConfig.android?.package, 'com.orbit.player');

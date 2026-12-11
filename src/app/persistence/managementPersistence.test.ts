@@ -147,6 +147,21 @@ const browserAdapter = (api: ReturnType<typeof createCheckpointApi>, fixture: Re
     storage: createStorage().storage, now: options.now, random: () => 0.5 });
 
 describe('management persistence adapter', () => {
+  it('preserves explicit snapshot revisions through the direct browser adapter desktop fallback', async () => {
+    const state = buildState();
+    const context = { expectedRevision: 7 };
+    const saveState = vi.fn(async (_state: AppState, _context?: { expectedRevision: number }) => ({ ok: true, path: 'synthetic-desktop' }));
+    const { createBrowserManagementPersistence } = await import('./browserManagementPersistence');
+    const persistence = createBrowserManagementPersistence({
+      bridgeBaseUrl: 'http://127.0.0.1:9', fetchState: vi.fn<typeof fetch>(), firebaseEnabled: false,
+      getDesktopPersistence: () => ({ saveState }), saveFirebaseState: vi.fn(async () => undefined), storage: createStorage().storage
+    });
+    await persistence.saveState(state, context);
+    await persistence.saveState(state);
+    expect(saveState).toHaveBeenNthCalledWith(1, state, context);
+    expect(saveState).toHaveBeenNthCalledWith(2, state);
+  });
+
   it('forwards the optional desktop revision subscription and returns its synchronous cleanup', () => {
     const access = buildState().settings.pilotAccess!;
     const onEvent = vi.fn<(event: ManagementStateSubscriptionEvent) => void>();
@@ -340,6 +355,25 @@ describe('management persistence adapter', () => {
     const requests = api.calls.length;
     expect(await persistence.loadStateFromLocalBridge('ref-019-persistence')).toMatchObject({ status: 'available' });
     expect(api.calls.slice(requests).map((call) => call.path)).toEqual(['/state/checkpoint/ref-019-persistence']);
+  });
+
+  it.each(['default', 'gated'] as const)('preserves the %s checkpoint read shape while accepting its canonical revision', async mode => {
+    const initial = buildState();
+    const api = createCheckpointApi(initial);
+    const persistence = browserAdapter(api, createJournalFixture());
+    await persistence.loadExistingStateForAccount(initial.settings.pilotAccess!);
+    const remote = { ...initial, settings: { ...initial.settings, lowLight: true } };
+    api.advanceCanonical(remote);
+    const loaded = await persistence.loadStateFromLocalBridge('ref-019-persistence', mode === 'gated' ? () => true : undefined);
+    expect(loaded).toEqual({ status: 'available', state: normalizeState(remote) });
+    const requests = api.calls.length;
+    expect(await persistence.loadStateFromLocalBridge('ref-019-persistence')).toEqual(loaded);
+    expect(api.calls.slice(requests).map(call => call.path)).toEqual(['/state/checkpoint/ref-019-persistence']);
+    if (loaded.status !== 'available' || !loaded.state) throw new Error('Expected the complete canonical checkpoint state.');
+    expect(await persistence.saveState({ ...loaded.state, scriptTemplates: ['Synthetic accepted default read'] })).toMatchObject({ ok: true, revision: 3 });
+    const begin = api.calls.find(call => call.method === 'POST' && call.path.endsWith('/checkpoints'));
+    expect(JSON.parse(begin?.body || '{}').expectedRevision).toBe(2);
+    expect(api.canonical?.settings.lowLight).toBe(true);
   });
 
   it('blocks mutations after loading desktop pending metadata until an authoritative record clears it', async () => {
@@ -658,6 +692,42 @@ describe('management persistence adapter', () => {
     expect(saveFirebaseState).not.toHaveBeenCalled();
   });
 
+  it('binds a remaining snapshot action to this window revision rather than the latest bridge read', async () => {
+    const state = buildState(); const { storage } = createStorage();
+    const requests: RequestInit[] = [];
+    const persistence = createManagementPersistence({ bridgeBaseUrl: 'http://127.0.0.1:4629', storage, firebaseEnabled: false,
+      getDesktopPersistence: () => undefined, saveFirebaseState: async () => undefined,
+      fetchState: async (input, init) => {
+        if (init?.method === 'POST') { requests.push(init); return new Response(JSON.stringify({ ok: false, error: 'Synthetic CAS conflict' }), { status: 409 }); }
+        if (String(input).endsWith('/state/capabilities')) return new Response('{}');
+        return new Response(JSON.stringify({ accountKey: 'ref-019-persistence', revision: 9, state }));
+      } });
+    await persistence.loadStateFromLocalBridge('ref-019-persistence');
+    expect(await persistence.saveState(state, { expectedRevision: 8 })).toMatchObject({ ok: false, conflict: true });
+    expect(JSON.parse(String(requests[0].body)).expectedRevision).toBe(8);
+    expect(new Headers(requests[0].headers).get('x-orbit-management-protocol')).toBe('management-commands-v1');
+  });
+
+  it('forwards explicit window context and preserves canonical state only after protected command writes flush', async () => {
+    const canonical = buildState(); const visible = { ...canonical, interests: [] };
+    const { storage } = createStorage();
+    const saveState = vi.fn(async () => ({ ok: true, path: 'desktop' }));
+    const preserve = vi.fn(async () => ({ ok: true }));
+    let callback: ((id: string) => void) | undefined;
+    let release: (() => void) | undefined;
+    const flush = new Promise<void>((resolve) => { release = resolve; });
+    const persistence = createManagementPersistence({ bridgeBaseUrl: 'http://127.0.0.1:4629', storage, firebaseEnabled: false,
+      fetchState: vi.fn<typeof fetch>(), saveFirebaseState: async () => undefined,
+      getDesktopPersistence: () => ({ saveState, preserveStateForUpdate: preserve,
+        onPrepareForUpdate: (listener) => { callback = listener; return () => undefined; } }) });
+    await persistence.saveState(visible, { expectedRevision: 8 });
+    expect(saveState).toHaveBeenCalledWith(visible, { expectedRevision: 8 });
+    persistence.registerUpdatePreservation(() => canonical, { getContext: () => ({ expectedRevision: 8 }), beforePreserve: () => flush });
+    callback?.('update-request'); expect(preserve).not.toHaveBeenCalled();
+    release?.(); await flush; await Promise.resolve();
+    expect(preserve).toHaveBeenCalledWith('update-request', canonical, { expectedRevision: 8 });
+  });
+
   it('preserves the selected local persistence failure as the visible save result', async () => {
     const state = buildState();
     const { storage } = createStorage();
@@ -818,7 +888,11 @@ describe('released read ownership with protected browser persistence', () => {
     const candidate = await persistence.loadStateFromLocalBridge('ref-019-persistence', () => current, { deferRevisionAcceptance: true });
     expect(candidate.status).toBe('available');
     if (candidate.status !== 'available') throw new Error('Expected the deferred synthetic read');
+    expect(candidate.revision).toBe(7);
+    expect(candidate.isReadRevisionCurrent?.()).toBe(true);
+    expect(candidate.canAcceptReadRevision?.()).toBe(true);
     current = false;
+    expect(candidate.canAcceptReadRevision?.()).toBe(false);
     expect(candidate.acceptReadRevision?.()).toBe(false);
     expect(await persistence.publishStateToLocalBridge(state)).toMatchObject({ ok: false, conflict: true });
     expect(posted).toHaveLength(1);
@@ -835,7 +909,11 @@ describe('released read ownership with protected browser persistence', () => {
     const candidate = await persistence.loadStateFromLocalBridge('ref-019-persistence', () => current, { deferRevisionAcceptance: true });
     expect(candidate.status).toBe('available');
     if (candidate.status !== 'available') throw new Error('Expected the verified checkpoint read');
+    expect(candidate.revision).toBe(2);
+    expect(candidate.isReadRevisionCurrent?.()).toBe(true);
+    expect(candidate.canAcceptReadRevision?.()).toBe(true);
     current = false;
+    expect(candidate.canAcceptReadRevision?.()).toBe(false);
     expect(candidate.acceptReadRevision?.()).toBe(false);
     expect(await persistence.saveState({ ...initial, scriptTemplates: ['Synthetic local change'] })).toMatchObject({ ok: false, conflict: true, pending: true });
     const rejectedBegin = api.calls.find(call => call.method === 'POST' && call.path.endsWith('/checkpoints'));

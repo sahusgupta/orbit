@@ -19,10 +19,20 @@ type CapturedState = Record<string, unknown> & {
 
 const harness = vi.hoisted(() => ({
   excelRows: [] as unknown[][],
+  importGate: undefined as Promise<void> | undefined,
+  importFailure: undefined as Error | undefined,
+  importLoads: 0,
   latestState: undefined as unknown,
   root: undefined as { unmount: () => void } | undefined,
   stateSetter: undefined as unknown
 }));
+
+vi.mock('./profileImportLoader', () => ({ loadProfileImport: async () => {
+  harness.importLoads += 1;
+  await harness.importGate;
+  if (harness.importFailure) throw harness.importFailure;
+  return import('../domain/profileImport');
+} }));
 
 vi.mock('./profileWorkbookImport', () => ({
   parseProfileWorkbookRecords: vi.fn(async () => {
@@ -256,6 +266,9 @@ describe('pasted profile import boundary', () => {
 
   beforeEach(async () => {
     harness.excelRows = [];
+    harness.importGate = undefined;
+    harness.importFailure = undefined;
+    harness.importLoads = 0;
     await resetProfiles();
     await openShellDestination('Players');
   });
@@ -272,6 +285,7 @@ describe('pasted profile import boundary', () => {
   });
 
   it('renders the memberships route navigation and directory panels without bulk import controls', () => {
+    expect(harness.importLoads).toBe(0);
     expect(document.querySelector('h1')?.textContent).toBe('Players');
     expect(document.querySelector('.page-subtitle')?.textContent).toBe(
       "Active memberships and today's player activity"
@@ -573,5 +587,66 @@ describe('pasted profile import boundary', () => {
     const textarea = document.querySelector<HTMLTextAreaElement>('textarea.import-box');
     if (!textarea) throw new Error('Expected the profile import textarea');
     await invoke(getReactHandler(textarea, 'onChange'), { target: { value: '' } });
+  });
+
+  it('retains the pasted draft and reports a deferred importer load failure without saving', async () => {
+    const saveState = vi.mocked(window.tableManagerDesktop!.saveState);
+    saveState.mockClear();
+    harness.importFailure = new Error('Synthetic importer load failure');
+    await importPastedProfiles('Alice,1/2 NLH');
+    expect(getLatestState().profiles).toEqual([]);
+    expect(saveState).not.toHaveBeenCalled();
+    expect(document.querySelector('.profile-import-message')?.textContent).toBe('Synthetic importer load failure');
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.import-box')?.value).toBe('Alice,1/2 NLH');
+  });
+
+  const beginDeferredPastedImport = async (text: string) => {
+    await openSettingsData();
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea.import-box');
+    const button = Array.from(document.querySelectorAll<HTMLButtonElement>('#settings-data .settings-data-import button'))
+      .find(candidate => candidate.textContent?.trim() === 'Import pasted players');
+    if (!textarea || !button) throw new Error('Expected the pasted import controls');
+    await invoke(getReactHandler(textarea, 'onChange'), { target: { value: text } });
+    let release: () => void = () => { throw new Error('Expected deferred importer loading.'); };
+    harness.importGate = new Promise<void>(resolve => { release = resolve; });
+    let pending: unknown;
+    await act(async () => { pending = getReactHandler(button, 'onClick')(); await Promise.resolve(); });
+    expect(getLatestState().profiles).toEqual([]);
+    return { textarea, release: async () => { await act(async () => { release(); await pending; }); } };
+  };
+
+  it('imports the captured text while preserving a newer draft edited during module loading', async () => {
+    const request = await beginDeferredPastedImport('Alice,1/2 NLH');
+    await invoke(getReactHandler(request.textarea, 'onChange'), { target: { value: 'Newer draft, PLO' } });
+    await request.release();
+    expect(getLatestState().profiles.map(profile => profile.name)).toEqual(['Alice']);
+    expect(request.textarea.value).toBe('Newer draft, PLO');
+  });
+
+  it.each(['tenant', 'principal', 'changed-and-returned'] as const)('does not import after a %s change during module loading', async change => {
+    const original = getLatestState();
+    const saveState = vi.mocked(window.tableManagerDesktop!.saveState);
+    saveState.mockClear();
+    const request = await beginDeferredPastedImport('Alice,1/2 NLH');
+    const setter = harness.stateSetter;
+    if (typeof setter !== 'function') throw new Error('Expected the application state setter');
+    const changed = { ...original, settings: { ...original.settings,
+      ...(change === 'principal'
+        ? { accountLogin: { username: 'another@example.test' } }
+        : { pilotAccess: { ...pilotAccess, licenseId: 'another-fixture-venue' } }) } };
+    try {
+      await act(async () => setter(changed));
+      if (change === 'changed-and-returned') await act(async () => setter(original));
+      await act(async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve(); });
+      // License refresh may mirror the selected account independently of import.
+      const savesBeforeRelease = saveState.mock.calls.length;
+      await request.release();
+      expect(getLatestState().profiles).toEqual([]);
+      expect(saveState).toHaveBeenCalledTimes(savesBeforeRelease);
+      expect(saveState.mock.calls.every(([state]) => state.profiles.length === 0)).toBe(true);
+    } finally {
+      await act(async () => setter(original));
+      await act(async () => { for (let index = 0; index < 8; index += 1) await Promise.resolve(); });
+    }
   });
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -9,8 +9,18 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const playerRoot = path.resolve(process.cwd(), 'player-app');
 const playerRequire = createRequire(path.join(playerRoot, 'package.json'));
-const glob = playerRequire('glob');
-const minimatch = playerRequire('minimatch');
+function assertPlayerResolution(filename) {
+  const relative = path.relative(path.join(playerRoot, 'node_modules'), filename);
+  assert.ok(relative && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative), 'Dependency resolved outside the independent Player package boundary.');
+  return filename;
+}
+function resolvePlayerDependency(name) {
+  return assertPlayerResolution(playerRequire.resolve(name));
+}
+// SDK 58.1.2 removed glob from the Player closure. Its discovery consumers use
+// tinyglobby/native fs; Node's parent fallback must never masquerade as Player coverage.
+const nativeGlob = playerRequire(resolvePlayerDependency('tinyglobby'));
+const minimatch = playerRequire(resolvePlayerDependency('minimatch'));
 const temporaryDirectories = [];
 
 function writeFixtureFile(directory, relativePath, contents = '') {
@@ -49,9 +59,9 @@ function installedHelper(relativePath) {
     console: { ...console, warn() {} },
     process: { env: { NODE_ENV: 'test', EXPO_NO_DOTENV: '1', EXPO_NO_TELEMETRY: '1' }, platform: process.platform },
     require(name) {
-      if (name === 'glob') return glob;
-      if (name === 'minimatch') return minimatch;
       if (/^(?:node:)?(?:https?|net|tls|dgram|child_process)$/.test(name)) throw new Error('Network/process dependency forbidden in fixture.');
+      const resolved = localRequire.resolve(name);
+      if (!isBuiltin(resolved)) assertPlayerResolution(resolved);
       return localRequire(name);
     }
   }, { filename });
@@ -69,7 +79,14 @@ afterEach(() => {
   }
 });
 
-describe('Player tooling glob consumer compatibility', () => {
+describe('Player tooling discovery consumer compatibility', () => {
+  it('has no locked glob dependency and refuses parent-package fallback', () => {
+    const lock = JSON.parse(fs.readFileSync(path.join(playerRoot, 'package-lock.json'), 'utf8'));
+    expect(Object.keys(lock.packages).filter(name => /(?:^|\/)node_modules\/glob$/.test(name))).toEqual([]);
+    expect(fs.existsSync(path.join(playerRoot, 'node_modules', 'glob'))).toBe(false);
+    expect(() => resolvePlayerDependency('glob')).toThrow(/outside the independent Player package boundary|Cannot find module 'glob'/);
+    for (const name of ['tinyglobby', 'minimatch', '@expo/fingerprint/build/utils/Path.js']) expect(resolvePlayerDependency(name)).toContain(path.join('player-app', 'node_modules') + path.sep);
+  });
   it('keeps Expo native project discovery and Metro workspace filtering', async () => {
     const directory = fixture();
     const config = installedHelper('@expo/config/build/Config.js');
@@ -102,54 +119,61 @@ describe('Player tooling glob consumer compatibility', () => {
     ]) expect(new minimatch.Minimatch(pattern, { platform: 'win32', windowsPathsNoEscape: true }).match(filename)).toBe(true);
   });
 
-  it('preserves named sync/async glob APIs, braces, extglobs and dotfile options', async () => {
+  it('preserves actual tinyglobby sync/async discovery, braces, extglobs and dotfile options', async () => {
     const directory = fixture();
     for (const [pattern, options, expected] of [
       ['src/**/@(file|keep).{js,ts}', {}, ['src/file.ts', 'src/keep.js', 'src/nested/file.ts']],
       ['src/**/*.ts', { dot: true }, ['src/.hidden.ts', 'src/file.ts', 'src/nested/file.ts']],
-      ['src\\**\\*.ts', { windowsPathsNoEscape: true }, ['src/file.ts', 'src/nested/file.ts']]
+      ['src/**/*.ts', { caseSensitiveMatch: false }, ['src/UPPER.TS', 'src/file.ts', 'src/nested/file.ts']],
+      ['missing/**/*.ts', {}, []]
     ]) {
-      const settings = { cwd: directory, nodir: true, nocase: false, ...options };
-      expect(glob.globSync(pattern, settings).map(filename => filename.replaceAll('\\', '/')).sort()).toEqual(expected);
-      expect((await glob.glob(pattern, settings)).map(filename => filename.replaceAll('\\', '/')).sort()).toEqual(expected);
-      expect(glob.sync(pattern, settings).map(filename => filename.replaceAll('\\', '/')).sort()).toEqual(expected);
+      const settings = { cwd: directory, onlyFiles: true, caseSensitiveMatch: true, expandDirectories: false, ...options };
+      expect(nativeGlob.globSync(pattern, settings).map(filename => filename.replaceAll('\\', '/')).sort()).toEqual(expected);
+      expect((await nativeGlob.glob(pattern, settings)).map(filename => filename.replaceAll('\\', '/')).sort()).toEqual(expected);
     }
   });
 });
 
 describe('bounded Player tooling resource regressions', () => {
-  it('limits globstar-parent preprocessing to the explicit expansion budget', () => {
+  it('rejects fingerprint patterns that exceed the explicit preprocessing expansion budget', () => {
     const runtimeNames = ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA'];
     const environment = Object.fromEntries(runtimeNames.filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
     const script = `const assert = require('node:assert/strict');
-      const { Minimatch } = require(${JSON.stringify(playerRequire.resolve('minimatch'))});
-      const result = new Minimatch(Array(8).fill('**/../a/b').join('/'), { optimizationLevel: 2, braceExpandMax: 64 });
-      assert.ok(result.set.length <= 64, 'Compilation exceeded the explicit expansion budget.');`;
-    expect(() => execFileSync(process.execPath, ['-e', script], {
+      const helpers = require(${JSON.stringify(resolvePlayerDependency('@expo/fingerprint/build/utils/Path.js'))});
+      const options = { optimizationLevel: 2, braceExpandMax: 64 };
+      const [bounded] = helpers.buildPathMatchObjects([Array(3).fill('**/../a/b').join('/')], options);
+      assert.equal(bounded.set.length, 8);
+      assert.throws(() => helpers.buildPathMatchObjects([Array(8).fill('**/../a/b').join('/')], options), {
+        name: 'RangeError', message: /^optimizationLevel 2: too many patterns from/ });
+      assert.equal(helpers.isIgnoredPathWithMatchObjects('src/file.ts', helpers.buildPathMatchObjects(['src/**'], options)), true);
+      console.log(JSON.stringify({ boundedRows: bounded.set.length, excessBudgetRejected: true }));`;
+    const output = execFileSync(process.execPath, ['-e', script], {
       env: environment, windowsHide: true, encoding: 'utf8', timeout: 5000
-    })).not.toThrow();
+    });
+    expect(JSON.parse(output)).toEqual({ boundedRows: 8, excessBudgetRejected: true });
   });
 
-  it('does not keep traversing directories after the async walk rejects cancellation', async () => {
+  it('stops tinyglobby directory traversal when its supported AbortSignal cancels the walk', async () => {
     const directory = fixture();
     for (let one = 0; one < 4; one += 1) for (let two = 0; two < 4; two += 1) for (let three = 0; three < 4; three += 1) {
       writeFixtureFile(directory, `cancel/${one}/${two}/${three}/file.ts`, 'synthetic');
     }
     const controller = new AbortController();
-    const reason = new Error('Synthetic cancelled glob');
+    const reason = new Error('Synthetic cancelled tinyglobby walk');
     let reads = 0;
-    const countedFs = { ...fs, promises: { ...fs.promises } };
+    const countedFs = { ...fs };
     countedFs.readdir = (...args) => {
       if (++reads === 1) controller.abort(reason);
       return fs.readdir(...args);
     };
-    countedFs.promises.readdir = async (...args) => {
-      if (++reads === 1) controller.abort(reason);
-      return fs.promises.readdir(...args);
-    };
-    await expect(glob.glob('**', { cwd: path.join(directory, 'cancel'), signal: controller.signal, fs: countedFs })).rejects.toBe(reason);
-    const readsAtRejection = reads;
+    // tinyglobby/fdir cancellation returns the matches gathered before abort,
+    // rather than rejecting like the retired glob API. Abort the first read so
+    // no child traversal or partial results are permitted by this fixture.
+    await expect(nativeGlob.glob('**', { cwd: path.join(directory, 'cancel'), signal: controller.signal, fs: countedFs })).resolves.toEqual([]);
+    expect(controller.signal.reason).toBe(reason);
+    expect(reads).toBe(1);
+    const readsAtCompletion = reads;
     await new Promise(resolve => setTimeout(resolve, 150));
-    expect(reads).toBe(readsAtRejection);
+    expect(reads).toBe(readsAtCompletion);
   });
 });

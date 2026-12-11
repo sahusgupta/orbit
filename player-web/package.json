@@ -22,12 +22,12 @@
     "firebase": "12.17.1",
     "lucide-react": "1.31.0",
     "motion": "13.1.0",
-    "next": "16.4.3",
+    "next": "16.5.1",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.1.12",
+    "@tailwindcss/postcss": "4.1.18",
     "@testing-library/jest-dom": "6.9.1",
     "@testing-library/react": "16.3.2",
     "@testing-library/user-event": "14.6.4",
@@ -36,11 +36,11 @@
     "@types/react-dom": "19.2.4",
     "@vitejs/plugin-react": "5.0.4",
     "eslint": "9.39.5",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "16.5.1",
     "jsdom": "29.1.1",
-    "tailwindcss": "^4.1.12",
+    "tailwindcss": "4.1.18",
     "typescript": "5.9.2",
-    "vitest": "4.1.10"
+    "vitest": "4.1.12"
   },
   "overrides": {
     "@firebase/firestore": {

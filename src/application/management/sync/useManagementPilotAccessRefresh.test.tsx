@@ -46,13 +46,15 @@ const buildState = (): AppState => ({
 
 const RefreshHarness = ({
   getCurrentState,
-  state
+  state,
+  canMirrorState
 }: {
   getCurrentState: () => AppState;
   state: AppState;
+  canMirrorState?: () => boolean;
 }) => {
   const [, setState] = useState(state);
-  useManagementPilotAccessRefresh({ getCurrentState, setState, state });
+  useManagementPilotAccessRefresh({ getCurrentState, setState, state, canMirrorState });
   return null;
 };
 
@@ -147,6 +149,29 @@ describe('management pilot access refresh', () => {
 
     expect(persistence.saveDesktopState).not.toHaveBeenCalled();
     expect(persistence.validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not mirror unmanaged access when command mode becomes active during validation', async () => {
+    let finish: (value: PilotAccessValidationResult) => void = () => { throw new Error('Validation did not begin.'); };
+    persistence.validate.mockImplementation(() => new Promise<PilotAccessValidationResult>((resolve) => { finish = resolve; }));
+    const state = buildState();
+    await act(async () => root.render(<RefreshHarness state={state} getCurrentState={() => state} canMirrorState={() => true} />));
+    await act(async () => root.render(<RefreshHarness state={state} getCurrentState={() => state} canMirrorState={() => false} />));
+    await act(async () => { finish({ ok: true, managed: false, active: true }); await flush(); });
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
+    expect(persistence.saveBrowserState).not.toHaveBeenCalled();
+    expect(persistence.validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('adopts a matching renewal without mirroring an optimistic command snapshot', async () => {
+    const state = buildState();
+    persistence.validate.mockResolvedValue({ ok: true, managed: true, active: true, license: {
+      accountKey: 'club-one', licenseId: 'club-one', status: 'active', expiresAt: '2099-12-31T23:59:59.999Z'
+    } });
+    await act(async () => { root.render(<RefreshHarness state={state} getCurrentState={() => state} canMirrorState={() => false} />); await flush(); });
+    expect(persistence.validate).toHaveBeenCalledTimes(1);
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
+    expect(persistence.saveBrowserState).not.toHaveBeenCalled();
   });
 
   it('adopts and persists a matching active server-managed renewal', async () => {

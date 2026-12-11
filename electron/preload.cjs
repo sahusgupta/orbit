@@ -33,14 +33,18 @@ contextBridge.exposeInMainWorld('tableManagerDesktop', {
       void ipcRenderer.invoke('unsubscribe-management-state', subscriptionId).catch(() => undefined);
     };
   },
-  saveState: (state) => ipcRenderer.invoke('save-state', state),
-  getPersistenceCapabilities: (access) => ipcRenderer.invoke('get-persistence-capabilities', access),
+  saveState: (state, context) => ipcRenderer.invoke('save-state', state, ...(context === undefined ? [] : [context])),
+  getPersistenceCapabilities: (access, context) => ipcRenderer.invoke('get-persistence-capabilities', access, ...(context === undefined ? [] : [context])),
+  executeManagementCommand: (payload) => ipcRenderer.invoke('execute-management-command', payload),
+  loadManagementChanges: (payload) => ipcRenderer.invoke('load-management-changes', payload),
+  lookupManagementCommand: (payload) => ipcRenderer.invoke('lookup-management-command', payload),
+  cancelManagementCommand: (payload) => ipcRenderer.invoke('cancel-management-command', payload),
   onManagementSaveStatus: (callback) => {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on('management-save-status', listener);
     return () => ipcRenderer.removeListener('management-save-status', listener);
   },
-  preserveStateForUpdate: (requestId, state) => ipcRenderer.invoke('preserve-state-for-update', requestId, state),
+  preserveStateForUpdate: (requestId, state, context) => ipcRenderer.invoke('preserve-state-for-update', requestId, state, ...(context === undefined ? [] : [context])),
   getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
   installDownloadedUpdate: () => ipcRenderer.invoke('install-downloaded-update'),
   onPrepareForUpdate: (callback) => {

@@ -7,7 +7,7 @@ import { checkpointSourceLimit } from './checkpointProtocol';
 import { getManagementStatePayloadBytes, maximumManagementStatePayloadBytes } from './managementStatePayload';
 import { loadBrowserManagementState, loadBrowserManagementStateForAccount, saveBrowserManagementState } from './browserStateRepository';
 import type { createBrowserManagementPersistence } from './browserManagementPersistence';
-import type { DesktopStatePersistence, LocalBridgeReadOptions, ManagementPersistenceDependencies, ManagementStateSubscriptionEvent } from './managementPersistenceContracts';
+import type { DesktopStatePersistence, ManagementSnapshotContext, ManagementUpdatePreservationOptions, LocalBridgeReadOptions, ManagementPersistenceDependencies, ManagementStateSubscriptionEvent } from './managementPersistenceContracts';
 
 export type { ManagementSaveResult } from '../../domain/managementSaveResult';
 export { BrowserManagementRecoveryError } from './managementPersistenceContracts';
@@ -56,21 +56,30 @@ export const createManagementPersistence = (dependencies: ManagementPersistenceD
     return normalizeState({ ...record.state, settings: { ...record.state.settings, pilotAccess: access } });
   };
 
-  const registerUpdatePreservation = (getState: () => AppState) => {
+  const registerUpdatePreservation = (getState: () => AppState, options?: ManagementUpdatePreservationOptions) => {
     const desktop = dependencies.getDesktopPersistence();
     if (!desktop?.onPrepareForUpdate || !desktop.preserveStateForUpdate) return undefined;
-    return desktop.onPrepareForUpdate((requestId) => { void desktop.preserveStateForUpdate?.(requestId, getState()); });
+    return desktop.onPrepareForUpdate((requestId) => {
+      const preserve = () => {
+        const context = options?.getContext?.();
+        return context ? desktop.preserveStateForUpdate?.(requestId, getState(), context)
+          : desktop.preserveStateForUpdate?.(requestId, getState());
+      };
+      if (options?.beforePreserve) void options.beforePreserve().then(preserve).catch(() => undefined);
+      else void preserve();
+    });
   };
 
-  const saveState = async (state: AppState): Promise<ManagementSaveResult> => {
+  const saveState = async (state: AppState, context?: ManagementSnapshotContext): Promise<ManagementSaveResult> => {
     const desktop = dependencies.getDesktopPersistence();
-    if (!desktop) return (await getBrowser()).saveState(state);
+    if (!desktop) return (await getBrowser()).saveState(state, context);
     if (desktop.getPersistenceCapabilities && getManagementStatePayloadBytes(state) > maximumManagementStatePayloadBytes) {
       // The main process preserves pending intent even if negotiation is offline.
       try { await desktop.getPersistenceCapabilities(state.settings.pilotAccess); }
       catch { /* The durable main-process save still handles unavailable negotiation. */ }
     }
-    const result: Awaited<ReturnType<DesktopStatePersistence['saveState']>> = await desktop.saveState(state);
+    const result: Awaited<ReturnType<DesktopStatePersistence['saveState']>> = context
+      ? await desktop.saveState(state, context) : await desktop.saveState(state);
     const accountKey = getAccountKeyFromState(state);
     if (result.pending) desktopPendingByAccount.set(accountKey, result.error || 'Pending desktop work requires server confirmation.');
     else if (result.ok) desktopPendingByAccount.delete(accountKey);
@@ -138,6 +147,6 @@ export const loadManagementState = () => getDefaultManagementPersistence().loadS
 export const loadManagementStateFromLocalBridge = (accountKey: string, canAcceptRead?: () => boolean, options?: LocalBridgeReadOptions) =>
   getDefaultManagementPersistence().loadStateFromLocalBridge(accountKey, canAcceptRead, options);
 export const publishStateToLocalOrbitBridge = (state: AppState) => getDefaultManagementPersistence().publishStateToLocalBridge(state);
-export const registerManagementUpdatePreservation = (getState: () => AppState) => getDefaultManagementPersistence().registerUpdatePreservation(getState);
+export const registerManagementUpdatePreservation = (getState: () => AppState, options?: ManagementUpdatePreservationOptions) => getDefaultManagementPersistence().registerUpdatePreservation(getState, options);
 export const saveDesktopManagementState = (state: AppState) => getDefaultManagementPersistence().saveDesktopState(state);
-export const saveManagementState = (state: AppState) => getDefaultManagementPersistence().saveState(state);
+export const saveManagementState = (state: AppState, context?: ManagementSnapshotContext) => getDefaultManagementPersistence().saveState(state, context);

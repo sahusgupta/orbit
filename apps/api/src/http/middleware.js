@@ -19,6 +19,17 @@ function requestRouteTemplate(request) {
 }
 
 function handleApiError(error, request, response, _next) {
+  if (error?.name === 'ManagementCommandError' || ['COMMAND_CHECKPOINT_REQUIRED', 'MANAGEMENT_CURSOR_INVALID', 'COMMAND_STATE_NOT_FOUND'].includes(error?.code)) {
+    if (error.status === 429) response.set('retry-after', '1');
+    response.status(error.status || 409).json({ ok: false, code: error.code, error: error.message,
+      ...(error.checkpointRequired ? { checkpointRequired: true } : {}),
+      ...(error.operationStatus ? { operationStatus: error.operationStatus, operationId: error.operationId, revision: error.revision } : {}) });
+    return;
+  }
+  if (error?.code === 'MANAGEMENT_PROTOCOL_REQUIRED') {
+    response.status(426).json({ ok: false, code: error.code, error: 'Upgrade this client before saving a venue that uses management commands.' });
+    return;
+  }
   if (error?.name === 'CheckpointError') {
     if (error.status === 429) response.set('retry-after', '1');
     response.status(error.status).json({ ok: false, code: error.code, error: error.message });

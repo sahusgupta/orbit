@@ -1,4 +1,8 @@
+/** @vitest-environment jsdom */
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { getAccountKeyFromAccess, getAccountKeyFromState, isPilotAccessActive } from '../domain/licensing';
@@ -7,10 +11,12 @@ import type { AppState, PilotAccess } from '../domain/types';
 import { checkpointSha256 } from '../app/persistence/checkpointProtocol';
 import { compactManagementUsageTelemetry, getManagementStatePayloadBytes, getManagementStatePayloadError } from '../app/persistence/managementStatePayload';
 import { managementSaveOutcome } from '../application/management/mutationResult';
+import * as persistence from '../app/persistence/managementPersistence';
+import { useManagementPlayerUpdateSync } from '../application/management/sync/useManagementPlayerUpdateSync';
 
 // Execute the actual Main closures with controlled ports. These cases do not
 // replace their authentication, account-adoption or retry rules with a model.
-const mainSource = readFileSync(new URL('../main.tsx', import.meta.url), 'utf8');
+const mainSource = readFileSync(path.resolve('src/main.tsx'), 'utf8');
 const parsed = ts.createSourceFile('main.tsx', mainSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 
 function findInitializer(name: string): string | undefined {
@@ -142,6 +148,8 @@ function ports() {
     getManagementDurablePendingAdmission: vi.fn(() => ({ pending: false })),
     durablePendingStatesRef: { current: new Map<string, AppState>() },
     authResumeCanonicalRequiredAccountsRef: { current: new Set<string>() },
+    commandProjectionRef: { current: null as AppState | null },
+    commandSync: { getSession: () => undefined, getSnapshotContext: () => undefined },
     setSaveStatus: vi.fn()
   };
   return {
@@ -336,15 +344,53 @@ describe('explicit Main authentication retry-resume boundary', () => {
     expect(h.stateRef.current).toBe(original);
     const canonical = fixture('complete canonical financial state');
     canonical.playerLedger = [...original.playerLedger, { id: 'canonical-financial-marker', type: 'Cash-Out', playerName: 'Synthetic player', amount: 250.5, timestamp: '2026-11-05T00:01:00.000Z' }];
-    // The real guarded hook must adopt this frame before notifying Main. This
-    // composition models that boundary; it does not replace or claim the hook's guards.
-    h.stateRef.current = canonical;
-    canonicalAdopted(canonical);
-    const next = { ...canonical, scriptTemplates: ['next action from canonical frame'] };
-    await expect(persist(next, false)).resolves.toMatchObject({ ok: true });
-    expect(saveManagementState).toHaveBeenCalledExactlyOnceWith(next);
-    expect(next.playerLedger).toEqual(canonical.playerLedger);
-    expect(next.playerLedger.map((row) => row.id)).toEqual(['original-financial-marker', 'canonical-financial-marker']);
+    // The actual hook validates its read and finalizes Main's preparation result;
+    // the fixture never removes either recovery hold directly.
+    const originalActEnvironment = Reflect.get(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const desktop = vi.spyOn(persistence, 'hasManagementDesktopPersistence').mockReturnValue(true);
+    const load = vi.spyOn(persistence, 'loadDesktopManagementStateForAccount').mockResolvedValue({
+      state: canonical, authoritative: true, revision: 2, schemaVersion: 5, savedAt: '2026-11-05T00:01:00.000Z'
+    });
+    const subscribe = vi.spyOn(persistence, 'subscribeToDesktopManagementStateForAccount').mockReturnValue(() => undefined);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    function Harness() {
+      useManagementPlayerUpdateSync({ activeAccountKey: accountKey, hasAuthenticated: true, state: h.stateRef.current,
+        stateRef: h.stateRef, isManagementSavePending: () => false, announceIncomingPlayerRequest: vi.fn(),
+        setState: (next) => h.setState(typeof next === 'function' ? next(h.stateRef.current) : next),
+        setSaveStatus: h.setSaveStatus, clearUndo: vi.fn(),
+        onAuthoritativeState: async (state, revision, context) => {
+          const result = await canonicalAdopted(state, revision, context);
+          if (!result || typeof result !== 'object' || typeof Reflect.get(result, 'accepted') !== 'boolean') {
+            throw new Error('Expected Main canonical preparation metadata.');
+          }
+          if (!Reflect.get(result, 'accepted')) return { accepted: false };
+          const finalize: unknown = Reflect.get(result, 'finalize');
+          if (typeof finalize !== 'function') throw new Error('Expected Main canonical finalization.');
+          return { accepted: true, finalize: () => Reflect.apply(finalize, undefined, []) === true };
+        }
+      });
+      return null;
+    }
+    try {
+      await act(async () => root.render(createElement(Harness)));
+      expect(load).toHaveBeenCalledOnce();
+      expect(h.authResumeCanonicalRequiredAccountsRef.current.has(accountKey)).toBe(false);
+      const next = { ...h.stateRef.current, scriptTemplates: ['next action from canonical frame'] };
+      await expect(persist(next, false)).resolves.toMatchObject({ ok: true });
+      expect(saveManagementState).toHaveBeenCalledExactlyOnceWith(next, undefined);
+      expect(next.playerLedger).toEqual(canonical.playerLedger);
+      expect(next.playerLedger.map((row) => row.id)).toEqual(['original-financial-marker', 'canonical-financial-marker']);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      desktop.mockRestore(); load.mockRestore(); subscribe.mockRestore(); hidden.mockRestore();
+      if (originalActEnvironment === undefined) Reflect.deleteProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
+      else Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', originalActEnvironment);
+    }
   });
 });
 

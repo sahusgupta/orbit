@@ -1,0 +1,30 @@
+# Movement derived-capacity and game-identity observations
+
+Date: 2026-11-04. This API-only increment follows the separately frozen seat-recipe artifact `out/m5-seat-normalization-recipe.patch`, SHA256 `5586ca8dafc0184c0c063214f5c8719e9cb80c0edf677b55298ec76209166f67`. Its 172 focused API tests/API TypeScript pass remain historical evidence for that phase, rather than a claim that the later contract amendment is already verified. Eight exact owned preimages were copied and hashed under `out/m5-movement-capacity-baseline/` before editing. Work stays in `out/session-move-next` on `codex/resilient-sync-session-movement`; no Root/M4 path, client, Electron, Main or frozen allocation primitive is edited here.
+
+## Characterized counterexample and approved amendment
+
+Core's [eight-case characterization](../../../src/application/management/movementCapacity.characterization.test.ts) passed against the previous producer before this amendment (`out/m5-capacity-counter-before.log`, 8/8,1.29s). A rendered target can have raw `{gameId,status,maxSeats:8}` and logical capacity8. A game, physical-table or room-default change can reduce its logical capacity to6 while those raw table fields remain identical. The previous command admitted that observation and silently fell back from its preferred slot8 to1. Source capacity changes and a still-valid correction slot4 were also admitted. Benign metadata with unchanged capacity remained compatible. A separate schema-valid ASCII alias `1-2-nlh` could produce an effect that the normalized UI rejected, because its resolved canonical game ID differed.
+
+The parent reviewed and approved the narrow amendment within the user's existing typed migration. This is not an additional user approval requirement. No movement flag is enabled and the private seven-type integration has not been deployed.
+
+Every non-null movement table observation now requires:
+
+```ts
+{ gameId: string; status: GameStatus; maxSeats: number;
+  allocationCapacity: 6 | 8 | 10 }
+```
+
+The raw finite `maxSeats`, game/status observations and raw session optional-property fences remain. The new field is the exact logical capacity captured before awaiting admission; it is not a client capacity override. It applies to an existing move source, move target and correction table. A missing move source remains explicit `null`. The [parser](../../../apps/api/src/sessionMovementCommandSupport.js) rejects missing, extra or non-enum capacity values before any receipt execution.
+
+The [pure transition adapter](../../../apps/api/src/shared/managementSessionMovementCommands.mjs) first checks existing raw observations and context, then verifies game-identity stability. It derives the current allocation view through the existing one-call recipe helper. Before the unchanged business helper or clocks run, current derived source/target/correction capacities must equal the observations. A mismatch produces an immutable terminal `COMMAND_ENTITY_CONFLICT`; no normalization, move, correction, event, revision or publication effect commits. The pure temporary view itself is never authority. No table-wide occupancy hash or timer/wallclock observation is added; unrelated safe occupancy/metadata changes remain compatible. Same-table no-op keeps its existing minimal canonical-session/privacy checks and bypasses allocation.
+
+The new shared export [movementGameIdsSupported](../../../apps/api/src/shared/managementSessionMovementShadow.mjs) uses only the frozen `resolveGameId`: selected session fallback is the first game ID or `nlh-1-2`, while table fallback is its raw ID, exactly as the established allocation/presentation pipeline. Selected session and non-null observed table raw game IDs must equal those resolver results. Unsupported aliases fail before business effects instead of silently remapping IDs. The helper examines only those selected identities; unrelated alias rows are not a new admission restriction. Renderer factory code imports the same pure helper; API-owned declarations preserve its narrow readonly input. Existing names, event formatting, separate clocks, financial/game history and default-off flags remain unchanged.
+
+## Validation status
+
+New registered memory-service tests are authored for strict capacity values on all observation positions, actual interleaved CAS admission for game/physical/default/source/correction drift, zero business clocks/effects/outbox and retained original conflicts, same-derived-class metadata controls, minimal no-op/missing-source behavior, selected/source/target/correction ASCII aliases, exact resolver fallbacks, unrelated alias rows and retained financial history above2MB. Existing API fixture builders now derive capacity with the frozen allocator instead of inventing a duplicate classification rule.
+
+After source coherence and the parent CPU grant, `node out/run-m5-isolated-check.mjs registration` passed **12 files / 191 tests** (process58222,29.52s; `out/m5-movement-capacity-api-first.log`). All 19 new capacity/identity cases passed, alongside the previous172 movement/recipe/auth/receipt/flag/privacy/no-op/recording/runtime/feed regressions. API-only TypeScript passed exit0 with no diagnostics (process14406; `out/m5-movement-capacity-api-types-first.log`). No runtime or fixture fix was needed after either check. Desktop independently reported its matching301 transport tests passed; that is peer evidence, not an API-runner result. A narrow read-only comparison of its movement codec found no concrete recipe/scope/logical-capacity/count/clock binding blocker.
+
+These checks used the OS-whitelisted memory/local9/sync-disabled runner, with memory pinned before imports. No provider, service, build, full verification, staging, commit, push, deployment or tenant enablement occurs here. The preceding artifacts remain unchanged. Combined four-project TypeScript, broader API/graph and actual UI/runtime gates are separately coordinated and are not claimed by this API phase. Remaining mutation families, history query/storage migration and release validation remain unfinished.

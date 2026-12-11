@@ -46,7 +46,7 @@ afterEach(async () => {
 });
 
 describe('authoritative state header metadata at the commit boundary', () => {
-  it('preserves the original state/header/result shapes without a precondition', async () => {
+  it('preserves state/result shapes and initializes the additive feed header without a precondition', async () => {
     const requested = fixture();
     const result = await saveState(requested, { expectedRevision: 0, mutationId: 'plain' });
     const documents = await persistedDocuments();
@@ -57,10 +57,11 @@ describe('authoritative state header metadata at the commit boundary', () => {
       publication: { status: 'pending', attempts: 0, error: '', publishedAt: null, nextAttemptAt: result.savedAt }
     });
     expect(Object.keys(documents.header).sort()).toEqual([
-      'accountKey', 'minimumPublishableRevision', 'revision', 'savedAt', 'schemaVersion',
+      'accountKey', 'managementFeedStartRevision', 'minimumPublishableRevision', 'revision', 'savedAt', 'schemaVersion',
       'stateChunkCount', 'stateCompressedBytes', 'stateContentHash', 'stateEncoding',
       'stateSourceBytes', 'updatedAt', 'venueName'
     ]);
+    expect(documents.header.managementFeedStartRevision).toBe(1);
     expect(await loadState(accountKey)).toEqual({
       accountKey, venueName: requested.settings.clubAccount.clubName, schemaVersion: 2,
       savedAt: result.savedAt, revision: 1, publication: result.publication, state: requested

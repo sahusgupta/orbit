@@ -5,6 +5,7 @@ const path = require('path');
 const { createManagementStateEvents } = require('./managementStateEvents.cjs');
 const { validatePendingRetryPolicy } = require('./pendingReplayPolicy.cjs');
 const { downloadCheckpoint, sourceForState, supportedCheckpoint, uploadCheckpoint } = require('./checkpointTransport.cjs');
+const { commandLimits, commandProtocol, createManagementCommandTransport, supportedCommands, normalizeSupportedTypes } = require('./managementCommandTransport.cjs');
 const {
   getAccountKeyFromAccess,
   getAccountKeyFromState,
@@ -13,6 +14,7 @@ const {
   sanitizeAccountKey,
   validateStatePayload
 } = require('./runtimeUtils.cjs');
+const commandCapabilityMaximumAgeMs = 15_000;
 
 async function readApiResponse(response, maximumBytes = 0) {
   let text;
@@ -50,6 +52,11 @@ function getClientAuthKeyFromAccess(access) {
 
 function getClientAuthKeyFromState(state) {
   return getClientAuthKeyFromAccess(state?.settings?.pilotAccess);
+}
+
+function validWindowSaveContext(context) {
+  return context === undefined || (isRecord(context) && Object.keys(context).every((key) => key === 'expectedRevision')
+    && Number.isSafeInteger(context.expectedRevision) && Number(context.expectedRevision) >= 0);
 }
 
 function createOrbitApiClient(dependencies) {
@@ -109,6 +116,7 @@ function createOrbitApiClient(dependencies) {
   const capabilityHttpStatuses = new WeakMap();
   const replayAuthByAccount = new Map();
   const validatedReplayAuthByAccount = new Map();
+  const capabilitiesInFlightByCredential = new Map();
   const lastReadOutcomeByAccount = new Map();
   const canonicalCheckpointsByAccount = new Map();
   const pendingRetries = new Map();
@@ -117,23 +125,46 @@ function createOrbitApiClient(dependencies) {
   const durablePendingEnabled = typeof dependencies.readPendingState === 'function'
     && typeof dependencies.writePendingState === 'function'
     && typeof dependencies.acknowledgePendingState === 'function';
+  const managementCommands = createManagementCommandTransport({ request: requestOrbitApi,
+    hasSnapshotPending: (accountKey) => Boolean(accountMutationContexts.get(accountKey)?.pending)
+      || Boolean(dependencies.hasPendingState?.(accountKey))
+  });
 
-  async function getPersistenceCapabilities(access) {
+  async function getPersistenceCapabilities(access, context = undefined) {
+    const supportedTypes = context === undefined ? normalizeSupportedTypes() : isRecord(context)
+      && Object.keys(context).length === 1 && Object.hasOwn(context, 'supportedTypes') && Array.isArray(context.supportedTypes)
+      && normalizeSupportedTypes(context.supportedTypes);
+    if (!supportedTypes) return { ok: false, checkpoint: null, commands: null, httpStatus: 400, code: 'COMMAND_TYPES_INVALID' };
     const authKey = getClientAuthKeyFromAccess(access) || getApiConfig().apiKey;
-    const credentialRef = crypto.createHash('sha256').update(authKey).digest('hex');
+    const credentialRef = crypto.createHash('sha256').update(`${getApiUrl()}\u0000${authKey}\u0000${supportedTypes.join(',')}`).digest('hex');
     const cached = capabilitiesByCredential.get(credentialRef);
-    if (cached) return cached;
-    let httpStatus = 0;
-    const payload = await requestOrbitApi('/state/capabilities', { authKey, returnFailurePayload: true, observeHttpStatus: status => { httpStatus = status; } });
-    const result = { ok: Boolean(payload?.ok), checkpoint: payload?.ok === true && supportedCheckpoint(payload?.checkpoint) ? payload.checkpoint : null,
-      ...(payload?.httpStatus ? { httpStatus: payload.httpStatus } : {}),
-      ...(payload?.retryAfterMs ? { retryAfterMs: payload.retryAfterMs } : {}) };
-    capabilityHttpStatuses.set(result, httpStatus);
-    if (result.checkpoint) capabilitiesByCredential.set(credentialRef, result);
-    return result;
+    const age = cached ? nowMs() - cached.fetchedAt : Infinity;
+    if (age >= 0 && age < commandCapabilityMaximumAgeMs) return cached.result;
+    if (cached) capabilitiesByCredential.delete(credentialRef);
+    const pending = capabilitiesInFlightByCredential.get(credentialRef);
+    if (pending) return pending;
+    const refresh = (async () => {
+      const query = context === undefined ? '' : `?supportedTypes=${supportedTypes.join(',')}`;
+      let httpStatus = 0;
+      const payload = await requestOrbitApi(`/state/capabilities${query}`, { authKey, returnFailurePayload: true, maximumResponseBytes: 400_000,
+        observeHttpStatus: status => { httpStatus = status; } });
+      const confirmed = payload?.ok === true;
+      const result = { ok: confirmed, checkpoint: confirmed && supportedCheckpoint(payload?.checkpoint) ? payload.checkpoint : null,
+        commands: confirmed && supportedCommands(payload?.commands, supportedTypes) ? { enabled: payload.commands.enabled, protocol: commandProtocol, ...commandLimits,
+          ...(payload.commands.types ? { types: payload.commands.types } : {}) } : null,
+        ...(payload?.httpStatus ? { httpStatus: payload.httpStatus } : {}),
+        ...(payload?.retryAfterMs ? { retryAfterMs: payload.retryAfterMs } : {}) };
+      capabilityHttpStatuses.set(result, httpStatus);
+      if (result.checkpoint) capabilitiesByCredential.set(credentialRef, { fetchedAt: nowMs(), result });
+      return result;
+    })();
+    capabilitiesInFlightByCredential.set(credentialRef, refresh);
+    try { return await refresh; }
+    finally { if (capabilitiesInFlightByCredential.get(credentialRef) === refresh) capabilitiesInFlightByCredential.delete(credentialRef); }
   }
 
-  function preservePendingState(state) {
+  function preservePendingState(state, context) {
+    if (!validWindowSaveContext(context)) throw new Error('A safe non-negative window revision is required before preserving this save.');
     const accountKey = getAccountKeyFromState(state);
     const { sha256 } = sourceForState(state);
     const existing = dependencies.readPendingState(accountKey);
@@ -141,7 +172,7 @@ function createOrbitApiClient(dependencies) {
       if (existing.sha256 !== sha256) throw new Error('A different pending change requires recovery before this change can be accepted.');
       return existing;
     }
-    const expectedRevision = revisionByAccount.get(accountKey) ?? readLocalDatabase(accountKey)?.revision ?? 0;
+    const expectedRevision = context?.expectedRevision ?? revisionByAccount.get(accountKey) ?? readLocalDatabase(accountKey)?.revision ?? 0;
     const mutationId = `desktop:${accountKey}:${expectedRevision}:${sha256.slice(0, 32)}`;
     return dependencies.writePendingState({ accountKey, state, expectedRevision, mutationId, sha256 });
   }
@@ -170,7 +201,7 @@ function createOrbitApiClient(dependencies) {
       pendingRetries.delete(accountKey);
       try {
         const current = dependencies.readPendingState(accountKey);
-        if (current?.mutationId === retry.mutationId) void saveStateToApi(current.state, undefined, retry.mutationId).catch(() => undefined);
+        if (current?.mutationId === retry.mutationId) void saveStateToApi(current.state, undefined, undefined, retry.mutationId).catch(() => undefined);
       } catch {
         writeOrbitApiLog('warn', 'pending-save-recovery-unavailable', { recoverable: true });
       }
@@ -366,6 +397,9 @@ function createOrbitApiClient(dependencies) {
     const method = options.method || 'GET';
     const durableStateFailure = durablePendingEnabled && options.returnFailurePayload && /^\/state(?:\/|$)/.test(pathname);
     let responseStatus = 0;
+    const compatibleStateRequest = pathname === '/state' || pathname.startsWith('/state/');
+    const commandRequest = pathname === '/management/commands' || pathname.startsWith('/management/commands/') || pathname.startsWith('/management/changes');
+    const diagnosticPath = commandRequest ? pathname.replace(/^(\/management\/commands)\/[^/?]+/, '$1/:operationId') : pathname;
     const started = nowMs();
     const controller = new AbortController();
     const timeout = setTimeoutImpl(() => controller.abort(), options.timeoutMs ?? 3500);
@@ -378,7 +412,8 @@ function createOrbitApiClient(dependencies) {
           'x-orbit-api-key': authKey,
           'x-orbit-auth-key': authKey,
           'x-orbit-request-id': requestId,
-          ...(options.headers || {})
+          ...(options.headers || {}),
+          ...(compatibleStateRequest || commandRequest ? { 'x-orbit-management-protocol': commandProtocol } : {})
         },
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
         signal: controller.signal,
@@ -386,13 +421,17 @@ function createOrbitApiClient(dependencies) {
       });
       responseStatus = response.status;
       if (typeof options.observeHttpStatus === 'function') options.observeHttpStatus(response.status);
-      const boundedResponse = pathname === '/state/capabilities' || pathname.startsWith('/state/checkpoint');
-      const { payload, responsePreview } = await readApiResponse(response, boundedResponse ? 400_000 : options.maximumResponseBytes || 0);
+      const boundedResponse = pathname.split('?')[0] === '/state/capabilities' || pathname.startsWith('/state/checkpoint');
+      const maximumResponseBytes = options.maximumResponseBytes || (commandRequest
+        ? pathname.startsWith('/management/changes') ? commandLimits.maximumPageBytes : commandLimits.maximumCommandBytes
+        : boundedResponse ? 400_000 : 0);
+      const { payload, responsePreview } = await readApiResponse(response, maximumResponseBytes);
       if (!response.ok || payload?.ok === false) {
         if (method !== 'GET') {
           writeOrbitApiLog('warn', 'sync-update-failed', {
-            requestId, method, pathname, status: response.status, durationMs: nowMs() - started,
-            error: payload?.error || '', responsePreview
+            requestId, method, pathname: diagnosticPath, status: response.status, durationMs: nowMs() - started,
+            error: commandRequest ? payload?.code || 'command-request-rejected' : payload?.error || '',
+            responsePreview: commandRequest ? '' : responsePreview
           });
         }
         const retryAfter = response.headers?.get?.('retry-after');
@@ -404,7 +443,7 @@ function createOrbitApiClient(dependencies) {
     } catch (error) {
       if (method !== 'GET') {
         writeOrbitApiLog('error', 'sync-update-failed', {
-          requestId, method, pathname, durationMs: nowMs() - started,
+          requestId, method, pathname: diagnosticPath, durationMs: nowMs() - started,
           timedOut: controller.signal.aborted, ...orbitApiErrorDetails(error)
         });
       }
@@ -773,10 +812,10 @@ function createOrbitApiClient(dependencies) {
     };
   }
 
-  async function performStateSave(state, accountKey) {
+  async function performStateSave(state, accountKey, context) {
     const authKey = replayAuthByAccount.get(accountKey) || getClientAuthKeyFromState(state) || undefined;
     const { source, sha256 } = sourceForState(state);
-    let expectedRevision = revisionByAccount.get(accountKey) ?? (durablePendingEnabled ? readLocalDatabase(accountKey)?.revision : undefined) ?? 0;
+    let expectedRevision = context?.expectedRevision ?? revisionByAccount.get(accountKey) ?? (durablePendingEnabled ? readLocalDatabase(accountKey)?.revision : undefined) ?? 0;
     const stateHash = sha256.slice(0, 32);
     let mutationId = `desktop:${accountKey}:${expectedRevision}:${stateHash}`;
     let pending;
@@ -787,7 +826,7 @@ function createOrbitApiClient(dependencies) {
           return { ok: false, path: 'pending-local-save', accountKey, pending: false, blockedByPending: true, conflict: true,
             code: 'PENDING_SAVE_REQUIRES_RECOVERY', error: 'A previous change is retained locally. Recover or reconcile it before accepting another change.' };
         }
-        if (!pending) pending = preservePendingState(state);
+        if (!pending) pending = preservePendingState(state, context);
         if (pending.pauseCode === 'CHECKPOINT_ACK_INVALID' || pausedAcknowledgements.get(accountKey) === pending.mutationId) {
           return { ok: false, path: 'pending-local-save', accountKey, pending: true, code: 'CHECKPOINT_ACK_INVALID',
             error: 'The pending checkpoint is retained. Replay is paused until its mismatched acknowledgement has been reconciled.' };
@@ -907,8 +946,13 @@ function createOrbitApiClient(dependencies) {
     };
   }
 
-  function saveStateToApi(state, access, expectedPendingMutationId) {
+  function saveStateToApi(state, access, context, expectedPendingMutationId) {
     const accountKey = getAccountKeyFromState(state);
+    if (!validWindowSaveContext(context)) {
+      return Promise.resolve({ ok: false, path: 'local-persistence', accountKey, localPersistenceFailure: true, code: 'STATE_CONTEXT_INVALID',
+        error: 'A safe non-negative revision is required for this window’s full-state save.' });
+    }
+    const windowContext = context === undefined ? undefined : { expectedRevision: context.expectedRevision };
     const calledWithPending = durablePendingEnabled ? dependencies.readPendingState(accountKey) : null;
     const requiredOperation = expectedPendingMutationId || calledWithPending?.mutationId;
     const validatedAuth = validatedReplayAuthByAccount.get(accountKey);
@@ -926,7 +970,7 @@ function createOrbitApiClient(dependencies) {
         return { ok: false, accountKey, conflict: true, code: 'PENDING_REPLAY_SUPERSEDED',
           error: 'The retained operation changed or completed. Load canonical state before another save.' };
       }
-      const result = await performStateSave(state, accountKey);
+      const result = await performStateSave(state, accountKey, windowContext);
       if ((result?.ok || result?.pending) && typeof dependencies.onManagementSaveStatus === 'function') {
         dependencies.onManagementSaveStatus({
           accountKey, ok: Boolean(result.ok), pending: Boolean(result.pending),
@@ -1086,7 +1130,7 @@ function createOrbitApiClient(dependencies) {
       const pending = dependencies.readPendingState(resolvedAccountKey);
       if (pending) {
         if (access && getAccountKeyFromAccess(access) !== resolvedAccountKey) throw new Error('Pending work belongs to another venue.');
-        await saveStateToApi(pending.state, access, pending.mutationId).catch(() => undefined);
+        await saveStateToApi(pending.state, access, undefined, pending.mutationId).catch(() => undefined);
         if (dependencies.readPendingState(resolvedAccountKey)) return loadStateFromApi(resolvedAccountKey, access);
       }
     }
@@ -1117,8 +1161,8 @@ function createOrbitApiClient(dependencies) {
     return fallbackRecord ? { ...fallbackRecord, source: fallbackRecord.source || 'offline-cache', authoritative: false } : null;
   }
 
-  async function saveStateApiFirst(state) {
-    const apiResult = await saveStateToApi(state);
+  async function saveStateApiFirst(state, context) {
+    const apiResult = await saveStateToApi(state, undefined, context);
     if (apiResult?.ok) {
       try {
         if (durablePendingEnabled) writeLocalDatabase(state, apiResult.revision);
@@ -1147,6 +1191,7 @@ function createOrbitApiClient(dependencies) {
   }
 
   return {
+    ...managementCommands,
     buildClientTelemetryPayload,
     completeManagementRecoveryApi,
     createSelfCheckInQrKitApi,

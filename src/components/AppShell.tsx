@@ -5,19 +5,23 @@ import packageJson from '../../package.json';
 import { cn } from '../lib/utils';
 import { RecoveryBoundary } from './RecoveryBoundary';
 import type { ShellCommand } from './CommandPalette';
+import ManagementSyncStatus from './ManagementSyncStatus';
 
 export type { ShellCommand } from './CommandPalette';
 
 const CommandPalette = lazy(() => import('./CommandPalette'));
+const AppUpdateNotice = lazy(() => import('./AppUpdateNotice'));
 
 export type PrimaryDestination = 'floor' | 'players' | 'games' | 'tournaments' | 'reports' | 'settings';
-type UpdateStatus = { state: string; version?: string; message?: string; updateReady?: boolean };
 
 type AppShellProps = {
   active: PrimaryDestination;
   clubName: string;
   operator?: string;
   saveState?: string;
+  syncLabel?: string;
+  syncWarning?: boolean;
+  onReviewSync?: () => void;
   canUndo?: boolean;
   undoLabel?: string;
   onUndo?: () => void;
@@ -36,13 +40,12 @@ const destinations = [
   { id: 'settings', label: 'Settings', icon: Settings }
 ] as const;
 
-export default function AppShell({ active, clubName, operator, saveState, canUndo = false, undoLabel, onUndo, onNavigate, onSignOut, commands = [], children }: AppShellProps) {
+export default function AppShell({ active, clubName, operator, saveState, syncLabel, syncWarning, onReviewSync, canUndo = false, undoLabel, onUndo, onNavigate, onSignOut, commands = [], children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const commandReturnFocusRef = useRef<HTMLElement | null>(null);
   const commandSelectionRef = useRef<Pick<HTMLInputElement, 'selectionStart' | 'selectionEnd' | 'selectionDirection'> | null>(null);
-  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle' });
   const rememberCommandOpener = useCallback((element: HTMLElement) => {
     commandReturnFocusRef.current = element;
     commandSelectionRef.current = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
@@ -62,46 +65,8 @@ export default function AppShell({ active, clubName, operator, saveState, canUnd
     return () => window.removeEventListener('keydown', handleKey);
   }, [commandOpen, rememberCommandOpener]);
 
-  useEffect(() => {
-    const desktop = window.tableManagerDesktop;
-    if (!desktop?.getUpdateStatus || !desktop.onUpdateStatus) return;
-    let active = true;
-    const dispose = desktop.onUpdateStatus((status) => {
-      if (active) setUpdateStatus(status);
-    });
-    void desktop.getUpdateStatus().then((status) => {
-      if (active) setUpdateStatus(status);
-    }).catch(() => {
-      if (active) setUpdateStatus({ state: 'error', message: 'Update status is temporarily unavailable.' });
-    });
-    return () => {
-      active = false;
-      dispose();
-    };
-  }, []);
-
-  const requestUpdateInstall = async () => {
-    try {
-      const result = await window.tableManagerDesktop?.installDownloadedUpdate?.();
-      if (result && !result.ok) setUpdateStatus({ state: 'error', message: result.error, updateReady: true });
-    } catch {
-      setUpdateStatus({ state: 'error', message: 'Orbit could not start the update. Try again when the floor can restart safely.', updateReady: true });
-    }
-  };
-
   const navigate = (destination: PrimaryDestination) => { onNavigate(destination); setMobileOpen(false); };
   const defaultCommands: ShellCommand[] = destinations.map((item) => ({ id: `open-${item.id}`, label: `Open ${item.label}`, group: 'Navigation', action: () => navigate(item.id) }));
-  const saveLabel = saveState === 'error'
-    ? 'Sync issue'
-    : saveState === 'saving'
-      ? 'Saving to server'
-      : saveState === 'saved'
-        ? 'Server saved'
-        : 'Not yet saved';
-  const showUpdateNotice = updateStatus.state === 'downloaded'
-    || updateStatus.state === 'preserving-state'
-    || updateStatus.state === 'installing'
-    || (updateStatus.state === 'error' && updateStatus.updateReady === true);
 
   return (
     <div className={cn('orbit-shell', collapsed && 'sidebar-collapsed', mobileOpen && 'mobile-sidebar-open')}>
@@ -117,7 +82,7 @@ export default function AppShell({ active, clubName, operator, saveState, canUnd
         </nav>
         <div className="orbit-sidebar-footer">
           <div className="orbit-account-summary"><CircleUserRound size={20} /><div><strong>{operator || 'No operator'}</strong><span>{clubName}</span></div></div>
-          <div className="orbit-sync-state" role="status" aria-live="polite"><i className={saveState === 'error' ? 'error' : ''} /><span>{saveLabel}</span></div>
+          <ManagementSyncStatus saveState={saveState} syncLabel={syncLabel} syncWarning={syncWarning} onReviewSync={onReviewSync} />
           <button
             aria-label={canUndo ? `Undo ${undoLabel || 'last action'}` : 'Nothing to undo'}
             className="orbit-undo"
@@ -133,14 +98,8 @@ export default function AppShell({ active, clubName, operator, saveState, canUnd
       </aside>
       <div className="orbit-mobile-scrim" onClick={() => setMobileOpen(false)} />
       <div className="orbit-shell-content">
-        {showUpdateNotice && (
-          <section className="orbit-update-notice" role={updateStatus.state === 'error' ? 'alert' : 'status'} aria-live="polite">
-            <div>
-              <strong>{updateStatus.state === 'downloaded' ? `Orbit ${updateStatus.version || 'update'} is ready` : updateStatus.state === 'preserving-state' ? 'Preserving workspace' : updateStatus.state === 'installing' ? 'Installing update' : 'Update paused'}</strong>
-              <span>{updateStatus.state === 'downloaded' ? 'Install when the floor can restart safely.' : updateStatus.state === 'preserving-state' ? 'Orbit will restart only after the workspace is saved.' : updateStatus.state === 'installing' ? 'Orbit will restart momentarily.' : updateStatus.message || 'The update was not installed.'}</span>
-            </div>
-            {(updateStatus.state === 'downloaded' || (updateStatus.state === 'error' && updateStatus.updateReady)) && <button type="button" onClick={() => void requestUpdateInstall()}>Install update and restart</button>}
-          </section>
+        {typeof window.tableManagerDesktop?.getUpdateStatus === 'function' && typeof window.tableManagerDesktop.onUpdateStatus === 'function' && (
+          <RecoveryBoundary label="Desktop update notice"><Suspense fallback={null}><AppUpdateNotice /></Suspense></RecoveryBoundary>
         )}
         {children}
       </div>

@@ -6,14 +6,20 @@ export type ManagementStateSubscriptionEvent =
   | { type: 'change'; revision: number }
   | { type: 'status'; connected: boolean };
 
+export type ManagementSnapshotContext = { expectedRevision: number };
+export type ManagementUpdatePreservationOptions = {
+  getContext?: () => ManagementSnapshotContext | undefined;
+  beforePreserve?: () => Promise<void>;
+};
+
 export type DesktopStatePersistence = {
   getPersistenceCapabilities?: (access?: PilotAccess) => Promise<unknown>;
   loadState?: () => Promise<PersistedStateRecord | null>;
   loadStateForAccount?: (access: PilotAccess) => Promise<PersistedStateRecord | null>;
   subscribeToManagementState?: (access: PilotAccess, onEvent: (event: ManagementStateSubscriptionEvent) => void) => () => void;
   onPrepareForUpdate?: (callback: (requestId: string) => void) => () => void;
-  preserveStateForUpdate?: (requestId: string, state: AppState) => Promise<{ ok: boolean }>;
-  saveState: (state: AppState) => Promise<{
+  preserveStateForUpdate?: (requestId: string, state: AppState, context?: ManagementSnapshotContext) => Promise<{ ok: boolean }>;
+  saveState: (state: AppState, context?: ManagementSnapshotContext) => Promise<{
     ok: boolean;
     path: string;
     accountKey?: string;
@@ -55,7 +61,7 @@ export type PilotAccessValidationResult = {
 export type LocalBridgeStateResult =
   | { status: 'missing' }
   | { status: 'unavailable' }
-  | { status: 'available'; state?: AppState; acceptReadRevision?: () => boolean };
+  | { status: 'available'; state?: AppState; revision?: number; isReadRevisionCurrent?: () => boolean; canAcceptReadRevision?: () => boolean; acceptReadRevision?: () => boolean };
 
 export type LocalBridgeReadOptions = { deferRevisionAcceptance?: boolean };
 

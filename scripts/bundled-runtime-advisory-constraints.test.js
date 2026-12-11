@@ -46,6 +46,20 @@ function current() {
 const check = (value) => reviewBundledRuntimeAdvisories(value.report, value.fixture.lock, value.review, value.proof);
 const blocked = (value) => { const result = check(value); expect(result.failures.length).toBeGreaterThan(0); expect(result.dispositions).toEqual([]); return result; };
 
+function currentGlob() {
+  const value = current();
+  delete value.report.vulnerabilities.minimatch;
+  delete value.report.vulnerabilities.rimraf;
+  const globOrigin = { source: 1251594, name: 'glob', dependency: 'glob',
+    url: 'https://github.com/advisories/GHSA-c6wh-w8c3-cv3g', severity: 'moderate', range: '<=14.0.5' };
+  value.report.vulnerabilities.glob.via = [globOrigin];
+  value.report.metadata.vulnerabilities.moderate = 5;
+  value.report.metadata.vulnerabilities.total = 5;
+  const { name, url, severity, range } = globOrigin;
+  value.review.reviewedNodeOrigins = [{ name, url, severity, range }];
+  return value;
+}
+
 describe('audit-only bundled dependency fixture', () => {
   it('derives the actual ExcelJS closure without other development glob versions or source mutations', () => {
     const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -152,6 +166,38 @@ describe('audit-only bundled dependency fixture', () => {
 });
 
 describe('bundled browser runtime advisory retention', () => {
+  it('retains all five exact reviewed legacy Glob findings only with browser artifact proof', () => {
+    const value = currentGlob();
+    const original = JSON.stringify(value);
+    const result = check(value);
+    expect(result.failures).toEqual([]);
+    expect(result.dispositions).toHaveLength(5);
+    expect(result.dispositions.every(item => item.disposition === 'excluded-node-only'
+      && item.origins.every(leaf => leaf.name === 'glob'
+        && leaf.url === value.review.reviewedNodeOrigins[0].url))).toBe(true);
+    expect(JSON.stringify(value)).toBe(original);
+  });
+
+  it.each([
+    value => { value.proof.valid = false; },
+    value => { value.proof.browserEntrySha256 = 'b'.repeat(64); },
+    value => { value.review.reviewedNodeOrigins[0].url = 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc'; },
+    value => { value.review.reviewedNodeOrigins[0].range = '*'; },
+    value => { value.review.reviewedNodeOrigins.push({ name: 'other', url: 'unreviewed' }); },
+    value => { value.fixture.lock.packages[paths.glob].version = '14.0.5'; value.review.reviewedNodeVersions[paths.glob] = '14.0.5'; },
+    value => { for (const parent of ['archiver', 'archiver-utils', 'rimraf']) delete value.fixture.lock.packages[paths[parent]].dependencies.glob; },
+    value => { value.report.vulnerabilities.glob.via.push(origin()); },
+    value => { value.report.vulnerabilities.glob.via[0].severity = 'critical'; },
+    value => { value.report.vulnerabilities.exceljs.via.push({ ...origin(), name: 'exceljs', dependency: 'exceljs' }); }
+  ])('blocks unproven, drifted, disconnected, mixed or critical legacy Glob evidence %#', mutate => {
+    const value = currentGlob(); mutate(value); blocked(value);
+  });
+
+  it('does not treat the earlier minimatch review as a review of the new Glob origin', () => {
+    const value = currentGlob(); value.review.reviewedNodeOrigins = current().review.reviewedNodeOrigins;
+    blocked(value);
+  });
+
   it('returns visible exact Node-origin dispositions for all seven current propagated entries', () => {
     const value = current();
     const original = JSON.stringify(value);

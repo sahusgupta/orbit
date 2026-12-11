@@ -3,14 +3,14 @@ import { createServer } from 'node:http';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { localRuntimeEnvironment } from './fixtures/localRuntimeEnvironment.mjs';
 
 const workspaceRoot = process.cwd();
 const unpackedDirectory = path.join(workspaceRoot, 'release', 'win-unpacked');
 const executablePath = path.join(unpackedDirectory, 'Orbit.exe');
 const userDataDirectory = await mkdtemp(path.join(tmpdir(), 'orbit-packaged-smoke-'));
 const mainProcessOutput = [];
-const isolatedEnvironment = { ...process.env };
-delete isolatedEnvironment.ELECTRON_RUN_AS_NODE;
+const isolatedEnvironment = localRuntimeEnvironment();
 let signalReady;
 const ready = new Promise((resolve) => { signalReady = resolve; });
 
@@ -41,6 +41,8 @@ try {
       ORBIT_API_URL: 'http://127.0.0.1:9',
       ORBIT_CLIENT_API_KEY: '',
       ORBIT_ENABLE_EMBEDDED_BACKEND: 'false',
+      ORBIT_ENABLE_FIREBASE_SYNC: 'false',
+      VITE_ENABLE_FIREBASE_SYNC: 'false',
       TABLEMANAGER_USER_DATA_DIR: userDataDirectory
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -90,5 +92,7 @@ try {
     await applicationExit;
   }
   await new Promise((resolve) => server.close(resolve));
-  await rm(userDataDirectory, { recursive: true, force: true });
+  const cleanupTarget = path.resolve(userDataDirectory);
+  if (!cleanupTarget.startsWith(path.resolve(tmpdir()) + path.sep) || !path.basename(cleanupTarget).startsWith('orbit-packaged-smoke-')) throw new Error('Unexpected packaged smoke cleanup target.');
+  await rm(cleanupTarget, { recursive: true, force: true });
 }

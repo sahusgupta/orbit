@@ -75,6 +75,10 @@ jobs:
         run: npm run test:firestore-rules
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e:resilient-sync
+      - run: npm run e2e:management:commands:ui
+      - run: npm run e2e:management:profiles:ui
+      - run: npm run e2e:management:recordings:ui
+      - run: npm run e2e:management:movements:ui
       - run: npm run e2e:management
       - run: npm run e2e:public
       - run: npm run web:e2e
@@ -104,3 +108,17 @@ jobs:
         run: npm run e2e:management:mutations
       - name: Verify desktop input focus with isolated services
         run: npm run e2e:management:focus
+      - name: Verify durable management commands through the trusted desktop bridge
+        run: npm run e2e:management:commands
+      - name: Verify profile command transport and production Electron directory recovery
+        run: |
+          npm run e2e:management:profiles
+          npm run e2e:management:profiles:ui:electron
+      - name: Verify recording command transport and production Electron confirmation recovery
+        run: |
+          npm run e2e:management:recordings
+          npm run e2e:management:recordings:ui:electron
+      - name: Verify movement command transport and Electron recovery
+        run: |
+          npm run e2e:management:movements
+          npm run e2e:management:movements:ui:electron

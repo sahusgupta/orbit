@@ -1,4 +1,4 @@
-import { type MutationActionCallbackResult } from '../application/management/mutationResult';
+import { mutationActionError, type MutationActionCallbackResult } from '../application/management/mutationResult';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Activity, Clock, Maximize2, Minimize2, Plus, Settings2, Undo2, WalletCards, X } from 'lucide-react';
 import { useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
@@ -9,6 +9,7 @@ import PokerTable, {
 } from './PokerTable';
 import type { BuyInLog, GameConfig, GameSession, PlayerSession } from '../domain/types';
 import type { SeatPickerState } from '../features/floor/floorWorkspace';
+import ManagementSyncStatus, { type ManagementSyncStatusProps } from './ManagementSyncStatus';
 
 type TableActivity = { id: string; timestamp: string; type: string; text: string };
 type TableBuyInRow = { entry: BuyInLog; seatNumber: number | undefined };
@@ -54,6 +55,8 @@ const readTableDisplayPreferences = (tableIdentity?: string): TableDisplayPrefer
 };
 
 type TableViewProps = {
+  syncStatus?: ManagementSyncStatusProps;
+  pendingWorkDialog?: ReactNode;
   tableGame: GameConfig | undefined;
   tableSession: GameSession | undefined;
   seatedPlayers: PlayerSession[];
@@ -65,6 +68,7 @@ type TableViewProps = {
   tableActivity: TableActivity[];
   tableBuyInRows: TableBuyInRow[];
   tableTimePlayers: TableTimePlayer[];
+  pendingPlayerSessionIds?: ReadonlySet<string>;
   pokerTablePlayers: PokerTablePlayer[];
   tableRevenueEstimate?: PokerTableRevenueEstimate;
   tableDealerControl?: PokerTableDealerControl;
@@ -85,8 +89,8 @@ type TableViewProps = {
   useSavedPlayerTime: (playerSession: PlayerSession, minutes: number) => MutationActionCallbackResult;
   addBuyIn: (playerSession: PlayerSession, amountOverride?: number, noteOverride?: string) => MutationActionCallbackResult;
   requestPlayerCashOut: (playerSession: PlayerSession) => void;
-  changePlayerSeat: (playerSession: PlayerSession, seatNumber: number) => void;
-  movePlayerToTable: (playerSession: PlayerSession, targetTableId: string) => void;
+  changePlayerSeat: (playerSession: PlayerSession, seatNumber: number) => MutationActionCallbackResult;
+  movePlayerToTable: (playerSession: PlayerSession, targetTableId: string) => MutationActionCallbackResult;
   setTableEventLogSessionId: Dispatch<SetStateAction<string | null>>;
   setTableLedgerSessionId: Dispatch<SetStateAction<string | null>>;
 };
@@ -94,6 +98,8 @@ type TableViewProps = {
 const eventTypeClass = (type: string) => type.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
 export default function TableView({
+  syncStatus,
+  pendingWorkDialog,
   tableGame,
   tableSession,
   seatedPlayers,
@@ -105,6 +111,7 @@ export default function TableView({
   tableActivity,
   tableBuyInRows,
   tableTimePlayers,
+  pendingPlayerSessionIds,
   pokerTablePlayers,
   tableRevenueEstimate,
   tableDealerControl,
@@ -139,6 +146,24 @@ export default function TableView({
   );
   const displayPreferencesRef = useRef(displayPreferences);
   const [displayPreferenceError, setDisplayPreferenceError] = useState('');
+  const timeRequestsRef = useRef(new Set<string>());
+  const [timeRequests, setTimeRequests] = useState<ReadonlySet<string>>(new Set());
+  const [timeRequestError, setTimeRequestError] = useState('');
+  const requestTime = (playerSession: PlayerSession, minutes: number) => {
+    const id = playerSession.id;
+    if (timeRequestsRef.current.has(id) || pendingPlayerSessionIds?.has(id)) return;
+    timeRequestsRef.current.add(id); setTimeRequests(new Set(timeRequestsRef.current)); setTimeRequestError('');
+    const finish = (result: Awaited<MutationActionCallbackResult>) => {
+      timeRequestsRef.current.delete(id); setTimeRequests(new Set(timeRequestsRef.current));
+      if (result !== undefined) setTimeRequestError(mutationActionError(result));
+    };
+    const failed = () => finish({ ok: false, status: 'save-failed', error: 'Time was not confirmed. Check the original operation in Pending work before retrying.' });
+    try {
+      const result = addPlayerTime(playerSession, minutes);
+      if (result && typeof result === 'object' && 'then' in result) void result.then(finish).catch(failed);
+      else finish(result);
+    } catch { failed(); }
+  };
   useEffect(() => {
     const nextPreferences = readTableDisplayPreferences(tableDisplayIdentity);
     displayPreferencesRef.current = nextPreferences;
@@ -194,6 +219,7 @@ export default function TableView({
               </div>
             ) : null}
           </div>
+          {syncStatus && <ManagementSyncStatus {...syncStatus} />}
         </div>
 
         {tableSession ? (
@@ -413,6 +439,7 @@ export default function TableView({
                       </button>
                     </Dialog.Close>
                   </div>
+                  {timeRequestError && <p role="alert">{timeRequestError}</p>}
                   <div
                     aria-label={`${tableSession.label} ${timeUtilityLabel.toLowerCase()}`}
                     className="table-utility-list table-time-list"
@@ -452,14 +479,16 @@ export default function TableView({
                               <div className="table-time-expired-actions" role="group" aria-label={`Add time for ${playerSession.playerName}`}>
                                 <button
                                   aria-label={`Add 30 minutes to ${playerSession.playerName}`}
-                                  onClick={() => addPlayerTime(playerSession, 30)}
+                                  disabled={timeRequests.has(playerSession.id) || pendingPlayerSessionIds?.has(playerSession.id)}
+                                  onClick={() => requestTime(playerSession, 30)}
                                   type="button"
                                 >
                                   +30 min
                                 </button>
                                 <button
                                   aria-label={`Add 60 minutes to ${playerSession.playerName}`}
-                                  onClick={() => addPlayerTime(playerSession, 60)}
+                                  disabled={timeRequests.has(playerSession.id) || pendingPlayerSessionIds?.has(playerSession.id)}
+                                  onClick={() => requestTime(playerSession, 60)}
                                   type="button"
                                 >
                                   +60 min
@@ -479,6 +508,7 @@ export default function TableView({
       </header>
 
       {seatPickerModal}
+      {pendingWorkDialog}
       {cashOutModal}
       {tableLedgerModal}
 
@@ -530,11 +560,11 @@ export default function TableView({
                   }}
                   onChangeSeat={(playerId, seatNumber) => {
                     const playerSession = seatedPlayers.find((player) => player.id === playerId);
-                    if (playerSession) changePlayerSeat(playerSession, seatNumber);
+                    return playerSession ? changePlayerSeat(playerSession, seatNumber) : undefined;
                   }}
                   onMovePlayer={(playerId, targetTableId) => {
                     const playerSession = seatedPlayers.find((player) => player.id === playerId);
-                    if (playerSession) movePlayerToTable(playerSession, targetTableId);
+                    return playerSession ? movePlayerToTable(playerSession, targetTableId) : undefined;
                   }}
                 />
               </div>

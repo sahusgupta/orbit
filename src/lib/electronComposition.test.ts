@@ -92,6 +92,10 @@ describe('Electron IPC and preload composition audit', () => {
       'unsubscribe-management-state',
       'save-state',
       'get-persistence-capabilities',
+      'execute-management-command',
+      'load-management-changes',
+      'lookup-management-command',
+      'cancel-management-command',
       'preserve-state-for-update',
       'get-update-status',
       'install-downloaded-update',
@@ -141,6 +145,10 @@ describe('Electron IPC and preload composition audit', () => {
       'subscribeToManagementState',
       'saveState',
       'getPersistenceCapabilities',
+      'executeManagementCommand',
+      'loadManagementChanges',
+      'lookupManagementCommand',
+      'cancelManagementCommand',
       'onManagementSaveStatus',
       'preserveStateForUpdate',
       'getUpdateStatus',
@@ -168,8 +176,13 @@ describe('Electron IPC and preload composition audit', () => {
     expect(bridge.isDesktop).toBe(true);
 
     const openWindow = bridge.openWindow as (route: string, context: unknown) => Promise<unknown>;
-    const preserveStateForUpdate = bridge.preserveStateForUpdate as (requestId: string, state: unknown) => Promise<unknown>;
-    const getPersistenceCapabilities = bridge.getPersistenceCapabilities as (access: unknown) => Promise<unknown>;
+    const preserveStateForUpdate = bridge.preserveStateForUpdate as (requestId: string, state: unknown, context?: { expectedRevision: number }) => Promise<unknown>;
+    const saveState = bridge.saveState as (state: unknown, context?: { expectedRevision: number }) => Promise<unknown>;
+    const getPersistenceCapabilities = bridge.getPersistenceCapabilities as (access: unknown, context?: { supportedTypes: string[] }) => Promise<unknown>;
+    const executeManagementCommand = bridge.executeManagementCommand as (payload: unknown) => Promise<unknown>;
+    const loadManagementChanges = bridge.loadManagementChanges as (payload: unknown) => Promise<unknown>;
+    const lookupManagementCommand = bridge.lookupManagementCommand as (payload: unknown) => Promise<unknown>;
+    const cancelManagementCommand = bridge.cancelManagementCommand as (payload: unknown) => Promise<unknown>;
     const getUpdateStatus = bridge.getUpdateStatus as () => Promise<unknown>;
     const installDownloadedUpdate = bridge.installDownloadedUpdate as () => Promise<unknown>;
     const getManagementRecoveryStatus = bridge.getManagementRecoveryStatus as (access: unknown) => Promise<unknown>;
@@ -184,7 +197,13 @@ describe('Electron IPC and preload composition audit', () => {
     const recordClientEvent = bridge.recordClientEvent as (...args: unknown[]) => Promise<unknown>;
     await openWindow('table', { sessionId: 'session-1' });
     await getPersistenceCapabilities({ licenseId: 'synthetic-club' });
+    await executeManagementCommand({ command: { operationId: 'synthetic-operation' } });
+    await loadManagementChanges({ afterRevision: 4, limit: 10 });
+    await lookupManagementCommand({ operationId: 'synthetic-operation' });
+    await cancelManagementCommand({ command: { operationId: 'synthetic-operation' } });
     await preserveStateForUpdate('flush-1', { games: [] });
+    await saveState({ games: [] }, { expectedRevision: 8 });
+    await preserveStateForUpdate('flush-2', { games: [] }, { expectedRevision: 9 });
     await getUpdateStatus();
     await installDownloadedUpdate();
     await resumePendingManagementState({ licenseId: 'club-one', authorizationCode: 'synthetic-retry-access' });
@@ -199,7 +218,13 @@ describe('Electron IPC and preload composition audit', () => {
     expect(invoke.mock.calls).toEqual([
       ['open-route-window', 'table', { sessionId: 'session-1' }],
       ['get-persistence-capabilities', { licenseId: 'synthetic-club' }],
+      ['execute-management-command', { command: { operationId: 'synthetic-operation' } }],
+      ['load-management-changes', { afterRevision: 4, limit: 10 }],
+      ['lookup-management-command', { operationId: 'synthetic-operation' }],
+      ['cancel-management-command', { command: { operationId: 'synthetic-operation' } }],
       ['preserve-state-for-update', 'flush-1', { games: [] }],
+      ['save-state', { games: [] }, { expectedRevision: 8 }],
+      ['preserve-state-for-update', 'flush-2', { games: [] }, { expectedRevision: 9 }],
       ['get-update-status'],
       ['install-downloaded-update'],
       ['resume-pending-management-state', { licenseId: 'club-one', authorizationCode: 'synthetic-retry-access' }],
@@ -212,6 +237,9 @@ describe('Electron IPC and preload composition audit', () => {
       ['clear-management-session', 'club-one'],
       ['record-client-event', 'table-started', 'tables', { tableId: 'table-1' }, 'floor']
     ]);
+    await getPersistenceCapabilities({ licenseId: 'synthetic-club' }, { supportedTypes: ['waitlist.arrive', 'profile.checkIn', 'session.buyIn'] });
+    expect(invoke).toHaveBeenLastCalledWith('get-persistence-capabilities', { licenseId: 'synthetic-club' },
+      { supportedTypes: ['waitlist.arrive', 'profile.checkIn', 'session.buyIn'] });
 
     const callback = vi.fn();
     const dispose = (bridge.onPrepareForUpdate as (callback: (requestId: string) => void) => () => void)(callback);
@@ -230,6 +258,24 @@ describe('Electron IPC and preload composition audit', () => {
     expect(statusCallback).toHaveBeenCalledWith({ state: 'downloaded' });
     disposeStatus();
     expect(removeListener).toHaveBeenCalledWith('update-status', statusListener);
+  });
+
+  it('bounds optional capability negotiation through the same trusted IPC channel', async () => {
+    const getPersistenceCapabilities = vi.fn().mockResolvedValue({ ok: true });
+    const boundedPayload = loadFunction<(payload: unknown, maximumBytes: number) => unknown>('boundedPayload', { Buffer });
+    const handler = loadIpcHandler<(access?: unknown, context?: unknown) => Promise<unknown>>('get-persistence-capabilities', {
+      getPersistenceCapabilities, boundedPayload, trustedIpc: (candidate: unknown) => candidate
+    });
+    const access = { licenseId: 'synthetic-club', authorizationCode: 'synthetic-key' };
+    const options = { supportedTypes: ['waitlist.arrive', 'profile.checkIn', 'player.seat', 'session.time.purchase', 'session.buyIn'] };
+    await handler(access, options);
+    expect(getPersistenceCapabilities).toHaveBeenLastCalledWith(access, options);
+    await handler(access);
+    expect(getPersistenceCapabilities).toHaveBeenLastCalledWith(access, undefined);
+    await expect(handler(access, { supportedTypes: ['x'.repeat(513)] })).rejects.toThrow();
+    expect(getPersistenceCapabilities).toHaveBeenCalledTimes(2);
+    await expect(handler({ ...access, authorizationCode: 'x'.repeat(16_000) }, options)).rejects.toThrow();
+    expect(getPersistenceCapabilities).toHaveBeenCalledTimes(2);
   });
 
   it('normalizes requested routes without widening the reviewed route set', () => {

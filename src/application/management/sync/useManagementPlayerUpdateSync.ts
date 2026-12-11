@@ -17,6 +17,13 @@ type ManagementSaveStatus =
   | { state: 'saved'; message: string }
   | { state: 'error'; message: string };
 
+export type ManagementCanonicalAdoption = {
+  accepted: boolean;
+  projectedState?: AppState;
+  finalize?: () => boolean;
+};
+export type ManagementCanonicalReadContext = { isReadRevisionCurrent: () => boolean };
+
 type ManagementPlayerUpdateSyncOptions = {
   activeAccountKey: string;
   announceIncomingPlayerRequest: (previousState: AppState, nextState: AppState) => void;
@@ -27,7 +34,9 @@ type ManagementPlayerUpdateSyncOptions = {
   clearUndo: () => void;
   state: AppState;
   stateRef: MutableRefObject<AppState>;
-  onAuthoritativeState?: (state: AppState) => void;
+  onAuthoritativeState?: (state: AppState, revision?: number, context?: ManagementCanonicalReadContext) =>
+    void | ManagementCanonicalAdoption | Promise<void | ManagementCanonicalAdoption>;
+  pollEnabled?: boolean;
 };
 
 const incomingPlayerOperationKeys = [
@@ -97,10 +106,11 @@ export const useManagementPlayerUpdateSync = ({
   clearUndo,
   state,
   stateRef,
-  onAuthoritativeState
+  onAuthoritativeState,
+  pollEnabled = true
 }: ManagementPlayerUpdateSyncOptions) => {
   useEffect(() => {
-    if (!hasAuthenticated || !activeAccountKey || hasManagementDesktopPersistence()) return;
+    if (!pollEnabled || !hasAuthenticated || !activeAccountKey || hasManagementDesktopPersistence()) return;
     let cancelled = false;
     let bridgeInitialized = false;
     let syncInFlight = false;
@@ -109,9 +119,11 @@ export const useManagementPlayerUpdateSync = ({
       if (cancelled || syncInFlight || isManagementSavePending(activeAccountKey)) return;
       syncInFlight = true;
       const stateWhenLoadStarted = stateRef.current;
+      let projectedState: AppState | undefined;
+      const ownsRead = () => stateRef.current === stateWhenLoadStarted || (projectedState !== undefined && stateRef.current === projectedState);
       try {
         const record = await loadManagementStateFromLocalBridge(activeAccountKey, () =>
-          !cancelled && !isManagementSavePending(activeAccountKey) && stateRef.current === stateWhenLoadStarted,
+          !cancelled && !isManagementSavePending(activeAccountKey) && ownsRead(),
           { deferRevisionAcceptance: true }
         );
         if (cancelled || isManagementSavePending(activeAccountKey) || stateRef.current !== stateWhenLoadStarted) return;
@@ -126,19 +138,25 @@ export const useManagementPlayerUpdateSync = ({
         if (cancelled || !record.state) return;
         const latestState = stateRef.current;
         const remoteState = adoptCanonicalManagementState(latestState, record.state);
-        const hasSameOperations = hasSameIncomingPlayerOperations(latestState, remoteState);
+        if (onAuthoritativeState && record.canAcceptReadRevision && !record.canAcceptReadRevision()) return;
+        const changed = JSON.stringify(latestState) !== JSON.stringify(remoteState);
+        if (changed && !hasSameIncomingPlayerOperations(latestState, remoteState)) announceIncomingPlayerRequest(latestState, remoteState);
+        if (cancelled || isManagementSavePending(activeAccountKey) || stateRef.current !== stateWhenLoadStarted) return;
+        const adoption = onAuthoritativeState && await (record.isReadRevisionCurrent
+          ? onAuthoritativeState(remoteState, record.revision, { isReadRevisionCurrent: record.isReadRevisionCurrent })
+          : onAuthoritativeState(remoteState, record.revision));
+        if (adoption && !adoption.accepted) return;
+        if (adoption?.projectedState) projectedState = adoption.projectedState;
+        if (cancelled || isManagementSavePending(activeAccountKey) || !ownsRead()) return;
+        if (onAuthoritativeState && record.canAcceptReadRevision && !record.canAcceptReadRevision()) return;
         if (record.acceptReadRevision && !record.acceptReadRevision()) return;
+        if (adoption?.finalize && !adoption.finalize()) return;
         bridgeInitialized = true;
-        if (JSON.stringify(latestState) === JSON.stringify(remoteState)) {
-          onAuthoritativeState?.(remoteState);
-          return;
-        }
-        if (!hasSameOperations) announceIncomingPlayerRequest(latestState, remoteState);
+        if (!changed || projectedState) return;
         const mergedState = remoteState;
         clearUndo();
         stateRef.current = mergedState;
         setState(mergedState);
-        onAuthoritativeState?.(mergedState);
         saveBrowserManagementState(mergedState);
         setSaveStatus({ state: 'saved', message: 'Player operations synced' });
       } catch {
@@ -154,10 +172,10 @@ export const useManagementPlayerUpdateSync = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activeAccountKey, hasAuthenticated]);
+  }, [activeAccountKey, hasAuthenticated, pollEnabled]);
 
   useEffect(() => {
-    if (!hasAuthenticated || !activeAccountKey || !hasManagementDesktopPersistence() || !state.settings.pilotAccess) return;
+    if (!pollEnabled || !hasAuthenticated || !activeAccountKey || !hasManagementDesktopPersistence() || !state.settings.pilotAccess) return;
     let cancelled = false;
     let syncInFlight = false;
     let timer: number | undefined;
@@ -204,6 +222,8 @@ export const useManagementPlayerUpdateSync = ({
       }
       syncInFlight = true;
       const stateWhenLoadStarted = stateRef.current;
+      let projectedState: AppState | undefined;
+      const ownsRead = () => stateRef.current === stateWhenLoadStarted || (projectedState !== undefined && stateRef.current === projectedState);
       const notifiedRevisionAtStart = pendingRevision;
       let readSucceeded = false;
       try {
@@ -224,16 +244,30 @@ export const useManagementPlayerUpdateSync = ({
         }
         const latestState = stateRef.current;
         const remoteState = adoptCanonicalManagementState(latestState, record.state);
-        if (JSON.stringify(latestState) !== JSON.stringify(remoteState)) {
-          if (!hasSameIncomingPlayerOperations(latestState, remoteState)) announceIncomingPlayerRequest(latestState, remoteState);
+        const changed = JSON.stringify(latestState) !== JSON.stringify(remoteState);
+        if (changed && !hasSameIncomingPlayerOperations(latestState, remoteState)) announceIncomingPlayerRequest(latestState, remoteState);
+        if (cancelled || isManagementSavePending(activeAccountKey) || stateRef.current !== stateWhenLoadStarted) {
+          refreshPending = true;
+          nextPollAt = Date.now() + localRetryMs;
+          return;
+        }
+        const adoption = onAuthoritativeState && await onAuthoritativeState(remoteState, record.revision);
+        if (adoption && !adoption.accepted) return;
+        if (adoption?.projectedState) projectedState = adoption.projectedState;
+        if (cancelled || isManagementSavePending(activeAccountKey) || !ownsRead()) {
+          refreshPending = true;
+          nextPollAt = Date.now() + localRetryMs;
+          return;
+        }
+        if (adoption?.finalize && !adoption.finalize()) return;
+        if (changed && !projectedState) {
           const mergedState = remoteState;
           clearUndo();
           stateRef.current = mergedState;
           setState(mergedState);
-          onAuthoritativeState?.(mergedState);
           saveBrowserManagementState(mergedState);
           setSaveStatus({ state: 'saved', message: 'Player operations synced' });
-        } else onAuthoritativeState?.(remoteState);
+        }
         if (recordRevision !== null) lastAcceptedRevision = Math.max(lastAcceptedRevision, recordRevision);
         if (pendingRevision !== null && pendingRevision <= lastAcceptedRevision) pendingRevision = null;
         refreshPending = pendingRevision !== null;
@@ -313,5 +347,5 @@ export const useManagementPlayerUpdateSync = ({
       stopSubscription();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [activeAccountKey, hasAuthenticated, state.settings.pilotAccess?.licenseId, state.settings.pilotAccess?.authorizationCode, state.settings.pilotAccess?.expiresAt]);
+  }, [activeAccountKey, hasAuthenticated, state.settings.pilotAccess?.licenseId, state.settings.pilotAccess?.authorizationCode, state.settings.pilotAccess?.expiresAt, pollEnabled]);
 };

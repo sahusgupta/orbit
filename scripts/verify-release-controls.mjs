@@ -13,6 +13,7 @@ const main = read('electron/main.cjs');
 const managementSmoke = read('scripts/run-management-smoke.mjs');
 const publicSmoke = read('scripts/run-public-smoke.mjs');
 const playerWebSmoke = read('scripts/run-player-web-smoke.mjs');
+const packagedSmoke = read('tests/e2e/packaged-electron-smoke.mjs');
 const managementBrowser = read('tests/e2e/management-core-smoke.mjs');
 const publicBrowser = read('tests/e2e/public-site-smoke.mjs');
 const playerWebBrowser = read('tests/e2e/player-web-smoke.mjs');
@@ -37,7 +38,11 @@ requireMatch(includesAll(release, [
   'environment: production-release',
   'npm run security:dependencies', 'npm run check:release-controls', 'npm run audit:module-graph', 'npm run verify',
   'npm run check:renderer-bundle', 'npm run check:public-site', 'npm run check:brand',
-  'npm run e2e:management', 'npm run e2e:management:mutations', 'npm run e2e:management:focus', 'npm run e2e:ocr-file', 'npm run e2e:public', 'npm run e2e:packaged',
+  'npm run e2e:management', 'npm run e2e:management:mutations', 'npm run e2e:management:focus',
+  'npm run e2e:management:commands', 'npm run e2e:management:commands:ui', 'npm run e2e:ocr-file', 'npm run e2e:public', 'npm run e2e:packaged',
+  'npm run e2e:management:profiles', 'npm run e2e:management:profiles:ui', 'npm run e2e:management:profiles:ui:electron',
+  'npm run e2e:management:recordings', 'npm run e2e:management:recordings:ui', 'npm run e2e:management:recordings:ui:electron',
+  'npm run e2e:management:movements', 'npm run e2e:management:movements:ui', 'npm run e2e:management:movements:ui:electron',
   'CSC_IDENTITY_AUTO_DISCOVERY: "false"',
   'npx --no-install electron-builder --win --publish never --config.forceCodeSigning=false',
   'apps/api/src/stateMigration.test.js', 'apps/api/src/stateArchitecture.test.js', 'electron/accountMigration.test.js',
@@ -50,6 +55,12 @@ requireMatch(includesAll(release, ['INPUT_PROMOTION_CONFIRMATION: ${{ inputs.pro
 requireMatch(!release.includes('CSC_LINK') && !release.includes('CSC_KEY_PASSWORD'), 'The release workflow must not require signing credentials.');
 requireMatch(!release.includes('Get-AuthenticodeSignature'), 'Authenticode verification must not gate the release workflow.');
 requireMatch(includesAll(release, ['player-web/package-lock.json', 'npm ci --prefix player-web']), 'The release workflow must install locked Player Web dependencies before aggregate verification.');
+requireMatch(includesAll(ci, ['npm run e2e:management:commands', 'npm run e2e:management:commands:ui']), 'CI must exercise bounded commands through desktop IPC and the production browser staff flow.');
+requireMatch(includesAll(ci, ['npm run e2e:management:profiles', 'npm run e2e:management:profiles:ui', 'npm run e2e:management:profiles:ui:electron']), 'CI must exercise profile check-in through IPC and production browser/Electron recovery flows.');
+requireMatch(includesAll(ci, ['npm run e2e:management:recordings', 'npm run e2e:management:recordings:ui', 'npm run e2e:management:recordings:ui:electron']), 'CI must exercise seating, time purchases and buy-ins through IPC and production browser/Electron confirmation recovery.');
+requireMatch(includesAll(ci, ['npm run e2e:management:movements', 'npm run e2e:management:movements:ui', 'npm run e2e:management:movements:ui:electron']), 'CI must exercise moves and seat corrections through IPC and production browser/Electron confirmation recovery.');
+requireMatch(includesAll(packagedSmoke, ['localRuntimeEnvironment()', "ORBIT_API_URL: 'http://127.0.0.1:9'", "VITE_ENABLE_FIREBASE_SYNC: 'false'", "ORBIT_ENABLE_FIREBASE_SYNC: 'false'"])
+  && !packagedSmoke.includes('...process.env'), 'Packaged smoke must whitelist runtime environment and disable hosted state/sync boundaries.');
 requireMatch(packageJson.scripts['release:win:artifact']?.includes('--publish never'), 'The artifact command must never publish directly.');
 requireMatch(!packageJson.scripts['dist:win:publish'], 'The legacy direct-publish command must be removed.');
 requireMatch(/sourcemap:\s*false/.test(vite), 'Desktop renderer source maps must be explicitly disabled.');

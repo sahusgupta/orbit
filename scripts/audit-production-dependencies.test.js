@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,6 +8,8 @@ vi.mock('node:child_process', () => ({ spawnSync: mocked.spawnSync }));
 vi.mock('./audit-bundled-runtime-dependencies.mjs', () => ({ auditBundledRuntimeDependencies: mocked.bundled }));
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const policy = JSON.parse(readFileSync(new URL('../config/dependency-audit-policy.json', import.meta.url), 'utf8'));
+const policyDeadline = Date.parse(`${policy.reviewBy}T23:59:59.999Z`);
 const importGate = () => import('./audit-production-dependencies.mjs');
 const counts = () => ({ info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 });
 function report() {
@@ -29,7 +32,7 @@ function findingReport() {
 beforeEach(() => {
   vi.resetModules();
   vi.resetAllMocks();
-  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-31T23:30:00.000Z'));
+  vi.spyOn(Date, 'now').mockReturnValue(policyDeadline - 1);
   vi.spyOn(console, 'log').mockImplementation(() => {});
   mocked.spawnSync.mockImplementation(() => result());
   mocked.bundled.mockResolvedValue(undefined);
@@ -83,10 +86,17 @@ describe('production dependency gate existing contracts', () => {
   });
 
   it('rejects expired policy before invoking npm or the bundled gate', async () => {
-    vi.mocked(Date.now).mockReturnValue(Date.parse('2026-11-09T00:00:00.000Z'));
+    vi.mocked(Date.now).mockReturnValue(policyDeadline + 1);
     await expect(importGate()).rejects.toThrow('Dependency advisory policy expired');
     expect(mocked.spawnSync).not.toHaveBeenCalled();
     expect(mocked.bundled).not.toHaveBeenCalled();
+  });
+
+  it('retains the inclusive UTC review deadline without changing audit order', async () => {
+    vi.mocked(Date.now).mockReturnValue(policyDeadline);
+    await importGate();
+    expect(mocked.spawnSync).toHaveBeenCalledTimes(4);
+    expect(mocked.bundled).toHaveBeenCalledTimes(1);
   });
 
   it('preserves a bundled-gate rejection after four valid scope reports', async () => {

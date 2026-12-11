@@ -1,11 +1,7 @@
 import { createMembershipWindow, parseMembershipPrice } from '../../lib/membership';
-import {
-  findUniqueProfileReference,
-  getProfileReferenceMatches
-} from '../../lib/profileRelationships';
-import { inactiveInterestStatuses } from '../../domain/participants';
+import { getProfileReferenceMatches } from '../../lib/profileRelationships';
 import type { AppState, IdentityCaptureMethod, PlayerProfile, TableTag } from '../../domain/types';
-import { ensureWaitlistInterest } from './waitlistCommands';
+import { checkProfileIntoClubRecords } from '../../../apps/api/src/shared/managementClubEntry.mjs';
 
 export type ProfileIdentityDependencies = {
   createProfileId: () => string;
@@ -368,42 +364,7 @@ export function checkProfileIntoClub(
   profile: PlayerProfile,
   dependencies: Pick<ProfileCommandDependencies, 'createId' | 'nowIso'>
 ) {
-  const existingInterest = findUniqueProfileReference(
-    state.interests,
-    state.profiles,
-    profile,
-    (interest) => !inactiveInterestStatuses.includes(interest.status)
-  );
-  const preferredGameId = profile.preferredGameIds[0] ?? state.games[0]?.id ?? 'nlh-1-2';
-  const gameId = existingInterest?.gameId || preferredGameId;
-  const timestamp = dependencies.nowIso();
-  return {
-    preferredGameId,
-    state: {
-      ...state,
-      interests: ensureWaitlistInterest(
-        state,
-        profile,
-        gameId,
-        'Arrived',
-        'Checked in at club entry',
-        timestamp,
-        dependencies.createId
-      ),
-      playerLedger: [
-        {
-          id: dependencies.createId(),
-          type: 'Check-In' as const,
-          profileId: profile.id,
-          playerName: profile.name,
-          gameId,
-          timestamp,
-          note: 'Checked in at club entry'
-        },
-        ...state.playerLedger
-      ]
-    }
-  };
+  return checkProfileIntoClubRecords(state, profile, dependencies);
 }
 
 export function removeProfileFromClub(

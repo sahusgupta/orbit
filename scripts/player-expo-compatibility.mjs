@@ -41,10 +41,10 @@ function assertRecord(value, label) {
 
 function assertReviewedInstall(installed) {
   assertRecord(installed, 'Installed Expo compatibility evidence');
-  assert.equal(installed.expoVersion, '58.0.22', 'Validation requires the reviewed Expo 58.0.22.');
-  assert.equal(installed.reactNativeVersion, '0.88.1', 'Installed React Native must remain the reviewed 0.88.1.');
+  assert.equal(installed.expoVersion, '58.1.2', 'Validation requires the reviewed Expo 58.1.2.');
+  assert.equal(installed.reactNativeVersion, '0.88.2', 'Installed React Native must remain the reviewed 0.88.2.');
   assertRecord(installed.bundledNativeModules, 'Bundled Expo SDK module matrix');
-  assert.equal(installed.bundledNativeModules['react-native'], '0.88.1', 'Bundled SDK must require React Native 0.88.1.');
+  assert.equal(installed.bundledNativeModules['react-native'], '0.88.2', 'Bundled SDK must require React Native 0.88.2.');
   for (const [name, range] of Object.entries(installed.bundledNativeModules)) {
     assert.ok(name.length > 0 && typeof range === 'string' && range.length > 0, 'Bundled SDK module entries must be version strings.');
   }

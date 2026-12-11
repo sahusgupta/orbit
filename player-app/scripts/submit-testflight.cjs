@@ -11,10 +11,24 @@ function readOption(arguments_, name) {
   return index >= 0 ? arguments_[index + 1] : '';
 }
 
+function readGroups(arguments_) {
+  return arguments_.flatMap((argument, index) => {
+    if (argument !== '--groups') return [];
+    const group = arguments_[index + 1];
+    if (typeof group !== 'string' || !group.trim() || group.trim().startsWith('-') || /[\u0000-\u001f\u007f]/.test(group)) {
+      throw new Error('Pass a non-empty internal TestFlight group name after each --groups option.');
+    }
+    return [group.trim()];
+  });
+}
+
 function run(arguments_ = process.argv.slice(2), spawn = spawnSync) {
   const buildId = readOption(arguments_, '--build-id');
   const sourceSha = readOption(arguments_, '--source-sha');
   const confirmation = readOption(arguments_, '--confirm');
+  const groups = readGroups(arguments_);
+  const skipAutomaticSetup = arguments_.includes('--no-auto-testflight-setup');
+  const nonInteractive = arguments_.includes('--non-interactive');
 
   if (!/^[A-Za-z0-9_-]{8,100}$/.test(buildId)) {
     throw new Error('Pass the reviewed EAS build identifier with --build-id. The latest build is never selected implicitly.');
@@ -34,7 +48,7 @@ function run(arguments_ = process.argv.slice(2), spawn = spawnSync) {
 
   const buildView = spawn(
     process.execPath,
-    [pinnedEasCli, 'build:view', buildId, '--json', '--non-interactive'],
+    [pinnedEasCli, 'build:view', buildId, '--json'],
     { cwd: playerRoot, encoding: 'utf8', shell: false }
   );
   if (buildView.error) throw buildView.error;
@@ -71,7 +85,12 @@ function run(arguments_ = process.argv.slice(2), spawn = spawnSync) {
 
   const result = spawn(
     process.execPath,
-    [pinnedEasCli, 'submit', '--platform', 'ios', '--profile', 'production', '--id', buildId],
+    [
+      pinnedEasCli, 'submit', '--platform', 'ios', '--profile', 'production', '--id', buildId,
+      ...groups.flatMap((group) => ['--groups', group]),
+      ...(skipAutomaticSetup ? ['--no-auto-testflight-setup'] : []),
+      ...(nonInteractive ? ['--non-interactive'] : [])
+    ],
     { cwd: playerRoot, stdio: 'inherit', shell: false }
   );
   if (result.error) throw result.error;

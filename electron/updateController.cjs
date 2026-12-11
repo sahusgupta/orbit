@@ -96,18 +96,22 @@ function createUpdateController(dependencies) {
     autoUpdater.allowPrerelease = false;
 
     autoUpdater.on('checking-for-update', () => {
+      if (installPending || installStarted) return;
       sendClientUpdateEvent('checking-for-update', 'checking');
       broadcastStatus({ state: 'checking' });
     });
     autoUpdater.on('update-available', (info) => {
+      if (installPending || installStarted) return;
       sendClientUpdateEvent('update-available', 'available', { version: info.version });
       broadcastStatus({ state: 'available', version: info.version });
     });
     autoUpdater.on('update-not-available', (info) => {
+      if (installPending || installStarted) return;
       sendClientUpdateEvent('update-not-available', 'current', { version: info.version });
       broadcastStatus({ state: 'current', version: info.version });
     });
     autoUpdater.on('download-progress', (progress) => {
+      if (installPending || installStarted) return;
       const progressBucket = Math.floor(Math.round(progress.percent ?? 0) / 25);
       if (progressBucket !== lastProgressBucket) {
         lastProgressBucket = progressBucket;
@@ -133,6 +137,8 @@ function createUpdateController(dependencies) {
     });
 
     const checkForUpdates = () => {
+      // Keep the ready/retry action and preservation status until this update is installed.
+      if (installPending || installStarted) return;
       autoUpdater.checkForUpdatesAndNotify().catch((error) => {
         const message = error instanceof Error ? error.message : 'Update check failed.';
         sendClientUpdateEvent('update-error', 'error', { message });
@@ -150,15 +156,16 @@ function createUpdateController(dependencies) {
     checkTimer = undefined;
   }
 
-  async function handleRendererStateFlush(requestId, state) {
+  async function handleRendererStateFlush(requestId, state, context) {
     let ok = false;
     try {
       validateStatePayload(state);
       const preserved = dependencies.preserveStateForUpdate
-        ? dependencies.preserveStateForUpdate(state) : writeLocalDatabase(state);
+        ? dependencies.preserveStateForUpdate(state, context) : writeLocalDatabase(state);
       if (preserved?.ok === false) throw new Error('Pending local work requires recovery before this update can be installed.');
       ok = true;
-      void saveStateToApi(state).catch((error) => {
+      const cloudFlush = context === undefined ? saveStateToApi(state) : saveStateToApi(state, undefined, context);
+      void cloudFlush.catch((error) => {
         writeOrbitApiLog('warn', 'update-cloud-state-flush-failed', orbitApiErrorDetails(error));
       });
     } catch (error) {

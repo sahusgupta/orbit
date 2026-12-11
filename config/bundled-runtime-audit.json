@@ -19,22 +19,21 @@
         "vite": "7.3.7",
         "@vitejs/plugin-react": "5.2.0"
       },
-      "review": "docs/agent/reviews/2026-10-31-exceljs-renderer-boundary.md",
+      "review": "docs/agent/reviews/2026-12-11-exceljs-runtime-boundary.md",
       "reviewedNodeVersions": {
         "node_modules/exceljs": "3.10.0",
         "node_modules/archiver": "4.0.2",
         "node_modules/archiver-utils": "2.1.0",
         "node_modules/glob": "7.2.3",
         "node_modules/glob/node_modules/minimatch": "3.1.5",
-        "node_modules/rimraf": "2.6.3",
         "node_modules/zip-stream": "3.0.1"
       },
       "reviewedNodeOrigins": [
         {
-          "name": "minimatch",
-          "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+          "name": "glob",
+          "url": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
           "severity": "moderate",
-          "range": "<11.0.1"
+          "range": "<=14.0.5"
         }
       ]
     }

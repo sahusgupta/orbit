@@ -1,9 +1,14 @@
-const knownOrigin = Object.freeze({
+const knownOrigins = Object.freeze([Object.freeze({
   name: 'minimatch',
   url: 'https://github.com/advisories/GHSA-g3hv-75wg-m249',
   severity: 'moderate',
   range: '<11.0.1'
-});
+}), Object.freeze({
+  name: 'glob',
+  url: 'https://github.com/advisories/GHSA-c6wh-w8c3-cv3g',
+  severity: 'moderate',
+  range: '<=14.0.5'
+})]);
 const severities = ['info', 'low', 'moderate', 'high', 'critical'];
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const has = (value, key) => Object.hasOwn(value, key);
@@ -143,7 +148,7 @@ export function createBundledAuditFixture(manifest, lock, packageName) {
   return { manifest: fixtureManifest, lock: fixtureLock, nodePaths };
 }
 
-/** Keep every current/future browser advisory visible; only one proven Node-only origin is excluded. */
+/** Keep every browser advisory visible; only one explicitly reviewed Node-only origin is excluded. */
 export function reviewBundledRuntimeAdvisories(report, fixtureLock, review, proof) {
   const failures = [];
   const dispositions = [];
@@ -161,10 +166,13 @@ export function reviewBundledRuntimeAdvisories(report, fixtureLock, review, proo
     fail('The derived audit fixture does not match the reviewed bundled package.');
   }
   const reviewedOrigins = review?.reviewedNodeOrigins;
-  if (!Array.isArray(reviewedOrigins) || reviewedOrigins.length !== 1
-    || Object.entries(knownOrigin).some(([key, value]) => reviewedOrigins[0]?.[key] !== value)) {
-    fail('Only the exact reviewed moderate minimatch Node-only origin is supported.');
+  const reviewedOrigin = knownOrigins.find(origin => Array.isArray(reviewedOrigins) && reviewedOrigins.length === 1
+    && Object.entries(origin).every(([key, value]) => reviewedOrigins[0]?.[key] === value));
+  if (!reviewedOrigin) {
+    fail('Only an exact reviewed moderate Node-only matcher origin is supported.');
   }
+  // Invalid configuration retains a hard failure; this fallback only permits complete diagnostics.
+  const knownOrigin = reviewedOrigin || knownOrigins[0];
   if (isRecord(reviewedNodes)) {
     for (const [nodePath, version] of Object.entries(reviewedNodes)) {
       if (!validNodePath(nodePath) || !validVersion(version) || packages?.[nodePath]?.version !== version) {
@@ -251,11 +259,18 @@ export function reviewBundledRuntimeAdvisories(report, fixtureLock, review, proo
     const leaves = originsFor(name, []);
     const known = leaves?.length && leaves.every(({ origin }) =>
       Object.entries(knownOrigin).every(([key, value]) => origin[key] === value));
-    const leafNodes = validEntries.get('minimatch')?.entry.nodes || [];
-    const legacyChain = leafNodes.length > 0 && leafNodes.every((nodePath) => packages?.[nodePath]?.version === '3.1.5'
-      && Object.entries(packages || {}).some(([parentPath, parent]) => parent?.version === '7.2.3'
-        && nameAtPath(parentPath) === 'glob' && parent.dependencies?.minimatch
-        && resolveNode(packages, parentPath, 'minimatch') === nodePath));
+    const leafNodes = validEntries.get(knownOrigin.name)?.entry.nodes || [];
+    const archiveParents = { archiver: '4.0.2', 'archiver-utils': '2.1.0', rimraf: '2.6.3' };
+    const legacyChain = leafNodes.length > 0 && leafNodes.every((nodePath) => knownOrigin.name === 'minimatch'
+      ? packages?.[nodePath]?.version === '3.1.5'
+        && Object.entries(packages || {}).some(([parentPath, parent]) => parent?.version === '7.2.3'
+          && nameAtPath(parentPath) === 'glob' && parent.dependencies?.minimatch
+          && resolveNode(packages, parentPath, 'minimatch') === nodePath)
+      : packages?.[nodePath]?.version === '7.2.3'
+        && Object.entries(packages || {}).some(([parentPath, parent]) => has(archiveParents, nameAtPath(parentPath))
+          && archiveParents[nameAtPath(parentPath)] === parent?.version
+          && reviewedNodes?.[parentPath] === parent.version && parent.dependencies?.glob
+          && resolveNode(packages, parentPath, 'glob') === nodePath));
     if (name === 'exceljs' && leaves?.some(({ origin }) => origin.name === 'exceljs')) {
       fail('A direct ExcelJS advisory affects the shipped browser component.');
     }

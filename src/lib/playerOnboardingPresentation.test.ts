@@ -346,9 +346,8 @@ describe('Player clubs and membership presentation contract', () => {
     const clubsScreen = findFunction(sources, 'ClubsScreen');
     const wallet = findFunction(sources, 'MembershipWalletCard');
 
-    // Reviewed isolate-then-open wallet and sample-account copy; QR guards remain below and in render tests.
-    // Reviewed the single wallet heading and concise pass copy.
-    expect(componentDigest).toBe('fd8c7e016ddaf7c9242c941ba56c568a2bc5832f35d53a1072bb67cf37ced017');
+    // Reviewed persistent animated Wallet cards and compact inactive deck; QR guards remain below and in render tests.
+    expect(componentDigest).toBe('e08f6f74cc59e0e5d2440b69eda01d60fc18fb948332bda06e3dbf5419421874');
     ['<ClubsScreen', '<ClubMembershipPlanScreen', '<SeatRequestModal'].forEach((token) => expect(playerApp).toContain(token));
     expect(playerApp).not.toMatch(/ClubAccessCheckoutScreen|NearbyCheckInPanel/);
     expect(clubsScreen).toContain('<ClubHubSections');

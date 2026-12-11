@@ -1,7 +1,7 @@
 import type { ManagementSaveResult } from '../../domain/managementSaveResult';
 
 export type ManagementMutationResult =
-  | { ok: true; status: 'authoritative-saved'; cloud: ManagementSaveResult['cloud']; revision?: number }
+  | { ok: true; status: 'authoritative-saved'; cloud: ManagementSaveResult['cloud']; revision?: number; isCurrent?: () => boolean }
   | { ok: false; status: 'invalid-transition' | 'preflight-rejected' | 'revision-conflict' | 'save-failed' | 'save-pending' | 'busy'; error: string; conflict?: boolean; pending?: boolean };
 
 export type MutationActionResult = boolean | void | ManagementMutationResult;
@@ -24,4 +24,6 @@ export const managementSaveOutcome = (result: Pick<ManagementSaveResult, 'ok' | 
 
 export const mutationActionError = (result: MutationActionResult) =>
   result === false || result === undefined ? 'This action was not saved. Retry after checking the club connection.'
-    : result && typeof result === 'object' && !result.ok ? result.error : '';
+    : result && typeof result === 'object' ? !result.ok ? result.error
+      // Ephemeral UI acceptance guard; never part of a command, receipt or persisted state.
+      : result.isCurrent?.() === false ? 'The original account is no longer active. Its pending work remains protected.' : '' : '';

@@ -118,6 +118,15 @@
       ]
     },
     {
+      "collectionGroup": "orbitPublicationOutbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "accountKey", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "__name__", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "orbitAccountStates",
       "queryScope": "COLLECTION",
       "fields": [
@@ -127,6 +136,8 @@
     }
   ],
   "fieldOverrides": [
+    { "collectionGroup": "orbitManagementChanges", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "orbitManagementChanges", "fieldPath": "delta", "indexes": [] },
     { "collectionGroup": "checkpointChunks", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "checkpointChunks", "fieldPath": "payload", "indexes": [] },
     { "collectionGroup": "orbitMatch", "fieldPath": "preferences", "indexes": [] },

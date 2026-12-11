@@ -1007,6 +1007,39 @@ describe('profile relationship mutations', () => {
     expect(getPersistedState().playerLedger).toEqual(nextState.playerLedger);
   });
 
+  it('preserves a business noop on stale repeated check-in while the existing transition wrapper still persists unchanged state', async () => {
+    const target = buildProfile('profile-repeat', 'Repeated Arrival');
+    await resetState({ profiles: [target] });
+    const originalCheckIn = getReactClickHandler(getProfileAction(getProfileCard(0), 'Check in'));
+    await act(async () => { await originalCheckIn(); });
+    const committed = getLatestState();
+    const saves = harness.saveState.mock.calls.length;
+    expect(committed.interests).toHaveLength(1);
+    expect(committed.playerLedger).toHaveLength(1);
+    await act(async () => { await originalCheckIn(); });
+    expect(getLatestState().interests).toEqual(committed.interests);
+    expect(getLatestState().playerLedger).toEqual(committed.playerLedger);
+    expect(harness.saveState).toHaveBeenCalledTimes(saves + 1);
+    expect(getPersistedState().interests).toEqual(committed.interests);
+    expect(getPersistedState().playerLedger).toEqual(committed.playerLedger);
+  });
+
+  it('makes a stale check-in callback a noop when an authoritative active session appears first', async () => {
+    const target = buildProfile('profile-concurrent-session', 'Already Seated');
+    await resetState({ profiles: [target] });
+    const originalCheckIn = getReactClickHandler(getProfileAction(getProfileCard(0), 'Check in'));
+    const active = { id: 'canonical-session', profileId: target.id, playerName: target.name,
+      gameId: games[0].id, tableId: 'canonical-table', seatedAt: now };
+    await resetState({ profiles: [target], playerSessions: [active] });
+    const saves = harness.saveState.mock.calls.length;
+    await act(async () => { await originalCheckIn(); });
+    expect(getLatestState().interests).toEqual([]);
+    expect(getLatestState().playerLedger).toEqual([]);
+    expect(getLatestState().playerSessions).toEqual([active]);
+    expect(harness.saveState).toHaveBeenCalledTimes(saves + 1);
+    expect(getPersistedState().playerSessions).toEqual([active]);
+  });
+
   it('does not infer a relationship from duplicate unlinked same-name interests', async () => {
     const target = buildProfile('profile-target', 'Ambiguous Player');
     const first = buildInterest('interest-first', target.name as string);

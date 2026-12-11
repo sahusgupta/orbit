@@ -77,6 +77,17 @@
     "stress:e2e": "node tests/e2e/stress-electron.mjs",
     "e2e:management": "node scripts/run-management-smoke.mjs",
     "e2e:management:mutations": "node scripts/run-management-mutation-smoke.mjs",
+    "e2e:management:commands": "node scripts/run-management-command-smoke.mjs",
+    "e2e:management:commands:ui": "node scripts/run-management-command-ui-smoke.mjs",
+    "e2e:management:profiles": "node scripts/run-profile-command-smoke.mjs",
+    "e2e:management:profiles:ui": "node scripts/run-profile-command-ui-smoke.mjs",
+    "e2e:management:profiles:ui:electron": "node scripts/run-profile-command-ui-smoke.mjs --electron",
+    "e2e:management:recordings": "node scripts/run-recording-command-smoke.mjs",
+    "e2e:management:recordings:ui": "node scripts/run-recording-command-ui-smoke.mjs",
+    "e2e:management:recordings:ui:electron": "node scripts/run-recording-command-ui-smoke.mjs --electron",
+    "e2e:management:movements": "node scripts/run-movement-command-smoke.mjs",
+    "e2e:management:movements:ui": "node scripts/run-movement-command-ui-smoke.mjs",
+    "e2e:management:movements:ui:electron": "node scripts/run-movement-command-ui-smoke.mjs --electron",
     "e2e:resilient-sync": "node scripts/run-resilient-sync-smoke.mjs",
     "e2e:management:focus": "node scripts/run-management-focus-smoke.mjs",
     "e2e:ocr-file": "node tests/e2e/ocr-file-smoke.mjs",
@@ -103,7 +114,6 @@
     "@radix-ui/react-tabs": "^1.1.17",
     "@radix-ui/react-tooltip": "^1.2.12",
     "@tesseract.js-data/eng": "1.0.0",
-    "@vitejs/plugin-react": "^5.0.4",
     "@zxing/browser": "^0.1.5",
     "@zxing/library": "^0.21.3",
     "class-variance-authority": "^0.7.1",
@@ -117,9 +127,7 @@
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "tailwind-merge": "^3.6.0",
-    "tesseract.js": "7.0.0",
-    "typescript": "^5.9.2",
-    "vite": "^7.3.7"
+    "tesseract.js": "7.0.0"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "5.0.2",
@@ -130,9 +138,12 @@
     "electron-builder": "^26.8.1",
     "exceljs": "^3.4.0",
     "eas-cli": "23.2.0",
-    "firebase-tools": "15.29.0",
+    "firebase-tools": "15.39.0",
     "jsdom": "^29.1.1",
-    "vitest": "^4.1.6"
+    "vitest": "4.1.12",
+    "vite": "^7.3.7",
+    "typescript": "^5.9.2",
+    "@vitejs/plugin-react": "^5.0.4"
   },
   "build": {
     "appId": "com.orbit.desktop",
@@ -205,6 +216,18 @@
     "uuid": "^11.1.1",
     "vite": {
       "esbuild": "^0.28.1"
-    }
+    },
+    "exceljs": {
+      "unzipper": "0.12.5"
+    },
+    "eas-cli": {
+      "node-forge": "1.4.4"
+    },
+    "google-gax": {
+      "@grpc/grpc-js": "1.14.5"
+    },
+    "ws@^8.0.0": "8.23.2",
+    "joi@^17.0.0": "17.13.9",
+    "minimatch@^5.0.0": "5.1.9"
   }
 }

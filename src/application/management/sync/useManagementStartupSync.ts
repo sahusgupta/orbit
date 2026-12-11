@@ -19,6 +19,7 @@ type ManagementStartupSyncOptions = {
   setState: Dispatch<SetStateAction<AppState>>;
   clearUndo: () => void;
   onPendingState?: (state: AppState) => void;
+  onOfflineCacheLoaded?: (state: AppState, status: ManagementSaveStatus) => void;
 };
 
 export const useManagementStartupSync = ({
@@ -28,7 +29,8 @@ export const useManagementStartupSync = ({
   setSaveStatus,
   setState,
   clearUndo,
-  onPendingState
+  onPendingState,
+  onOfflineCacheLoaded
 }: ManagementStartupSyncOptions) => {
   useEffect(() => {
     // Browser state initializes the shell while the trusted desktop boundary
@@ -50,9 +52,11 @@ export const useManagementStartupSync = ({
         setState(next);
         setHasAuthenticated(authenticated);
         saveBrowserManagementState(next);
-        setSaveStatus(record.authoritative === false
+        const status: ManagementSaveStatus = record.authoritative === false
           ? { state: 'error', message: record.pending ? 'Pending locally; server confirmation required' : 'Offline cache loaded; server reconciliation required' }
-          : { state: 'saved', message: 'Authoritative state loaded' });
+          : { state: 'saved', message: 'Authoritative state loaded' };
+        setSaveStatus(status);
+        if (record.authoritative === false && !record.pending) onOfflineCacheLoaded?.(next, status);
       }
     }).catch(() => undefined);
   }, []);

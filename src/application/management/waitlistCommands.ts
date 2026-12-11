@@ -1,6 +1,7 @@
 import { activeInterestStatuses, inactiveInterestStatuses } from '../../domain/participants';
 import type { AppState, Interest, InterestStatus, PlayerProfile } from '../../domain/types';
-import { findUniqueProfileReference } from '../../lib/profileRelationships';
+import { patchWaitlistInterestRecord } from '../../../apps/api/src/shared/managementWaitlist.mjs';
+import { ensureWaitlistInterestRecords } from '../../../apps/api/src/shared/managementClubEntry.mjs';
 
 export type WaitlistCommandDependencies = {
   createId: () => string;
@@ -131,16 +132,7 @@ export function patchWaitlistInterest(
     ...state,
     interests: state.interests.map((interest) =>
       interest.id === id
-        ? {
-            ...interest,
-            ...patch,
-            ...timestampPatch,
-            timestamp: patch.status ? dependencies.nowIso() : interest.timestamp,
-            manualEdits: Object.keys(patch).reduce(
-              (edits, key) => markManualEdit(edits, key, dependencies.nowIso),
-              interest.manualEdits
-            )
-          }
+        ? patchWaitlistInterestRecord(interest, patch, timestampPatch, dependencies.nowIso)
         : interest
     )
   };
@@ -221,40 +213,5 @@ export function ensureWaitlistInterest(
   timestamp: string,
   createId: () => string
 ) {
-  const existingRelationship = findUniqueProfileReference(
-    state.interests,
-    state.profiles,
-    profile,
-    (interest) => !inactiveInterestStatuses.includes(interest.status)
-  );
-  const existing = existingRelationship?.gameId === gameId ? existingRelationship : undefined;
-  if (existing) {
-    return state.interests.map((interest) =>
-      interest.id === existing.id
-        ? {
-            ...interest,
-            status: interest.status === 'Seated' ? interest.status : status,
-            profileId: profile.id,
-            timestamp,
-            interestedAt: interest.interestedAt ?? timestamp,
-            arrivedAt: status === 'Arrived' ? interest.arrivedAt ?? timestamp : interest.arrivedAt,
-            notes: interest.notes || note
-          }
-        : interest
-    );
-  }
-  return [
-    {
-      id: createId(),
-      profileId: profile.id,
-      playerName: profile.name,
-      gameId,
-      status,
-      timestamp,
-      interestedAt: timestamp,
-      arrivedAt: status === 'Arrived' ? timestamp : undefined,
-      notes: note
-    },
-    ...state.interests
-  ];
+  return ensureWaitlistInterestRecords(state, profile, gameId, status, note, timestamp, createId);
 }

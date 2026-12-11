@@ -1,0 +1,56 @@
+# Ordinary player-recording commands: discovery and characterization
+
+This is preparation for the next slice, confined to new files in the isolated `codex/resilient-sync-profile-check-in` tree. It changes no M3 API/helper/UI source and defines no new public financial contract. No datastore, provider, credentials, install, commit or production access was used. The four-core workflow set is existing `profile.checkIn`, followed by proposed `player.seat`, `session.time.purchase` and `session.buyIn`. Other mutations remain separately inventoried; this is not whole-state retirement.
+
+## Actual authority
+
+The API verifies tenant machine/pilot credentials through `apps/api/src/http/auth.js`, producing server-derived account binding and `client:write`. Global owner/dashboard identities and Firebase player identities are separate authorities. There is no API-issued per-staff management session/role verifier in the inspected code.
+
+`electron/staffAuthorization.cjs` loads authoritative staff records through `peekStateFromApi`, verifies PIN hashes, and mints a random 15-minute token in an Electron-process Map. Its action checks distinguish ordinary staff signing from Owner/Manager lock/reopen/admin/text permissions. Those tokens are neither portable across process restart nor verified by the API. For example, membership QR IPC authorizes locally and forwards tenant access plus the QR token, without a staff proof. API redemption then checks tenant `client:write`.
+
+Ordinary seat, time-purchase and buy-in callbacks do not invoke `authorizeStaffAction`. `commitTableMutation` controls in-flight concurrency, persistence and conflict restoration; it is not a staff-role check. Selected staff information supplies local usage attribution. Also, `settings.staffAccounts` is not one of the server-preserved fields in `stateProtection.js`, so its presence in a canonical snapshot alone is not an independent staff-admin authority boundary.
+
+The approved next-slice policy is therefore to retain the existing verified tenant `client:write` authority and all existing local UI guards, never accepting client staff names/roles as permission or claiming per-human server authorization. Privileged signing, locking, reopening and staff administration need separate exact-policy characterization and a server-verifiable proof/admin boundary later. No new role or session policy is introduced here.
+
+## Source and business boundaries
+
+| Workflow | Actual callers/helpers | Effects and behavior that extraction must retain |
+| --- | --- | --- |
+| Existing profile club entry | `addProfileToClub`; shared M3 club-entry/relationship helpers | Arrived interest plus distinct Check-In ledger, wrapper business noop, stable relationships and no hidden table action. |
+| Seat | Main `seatProfileAtTable`, `seatTypedNameAtTable`, `seatInterestAtTable`, Seated branch of `addInterest`; bulk `startSessionWithPlayers` calls `startTableWithPlayers` | `seatingCommands.ts` creates a player session, updates an interest/table/profile frequency, prepends optional buy-in + Buy-In/Check-In ledger and appends optional time fee. Profile/name/waitlist wrappers can create/link a profile or Arrived interest before the helper. Bulk start also owns its own timestamp, partial-skip behavior and Started event. |
+| Purchase time | Floor/Table/PokerTable controls -> main `addPlayerTime` -> `playerSessionCommands.ts:addPlayerTime` | Resolves the current session by ID, rejects missing/left sessions, preserves fractional elapsed seconds, adds purchased/remaining time, restarts ticking and appends time fee then a `Merged` event with reason `time added`. No new ledger/profile credit effect. |
+| Record buy-in | Floor/Table/PokerTable controls -> main `addBuyIn` -> `addPlayerBuyIn` | Positive finite amount, prepended buy-in plus Buy-In ledger, caller-supplied session fields, no time/profile mutation. This records cash/accounting; it does not call a payment provider. |
+
+Seat wrapper guards include a canonical current table/profile lookup where used, finite initial time and positive finite explicitly supplied buy-in. Typed-name seating trims/locates/creates the profile. Waitlist seating creates/links a profile and has a no-table status-only branch. `seatProfileAtTable` can choose an existing active interest from another game; the core helper does not independently enforce that explicit interest IDs have the same game/status/profile relationship. Preserve those real wrapper semantics during extraction instead of treating the core helper as a complete exposed request validator.
+
+The core seat helper rejects Closed/Failed-to-Start tables, duplicate active players and occupied/invalid requested slots; it allows other open statuses. Its occupancy scan uses active sessions' integer seat numbers, and the displayed count is capped at table capacity. Legacy active sessions lacking slots and cross-game interest behavior require explicit handling decisions before changing policy. No incident cause is inferred from these synthetic cases.
+
+Time-purchase controls are shown for time collection, but the helper itself does not reject a Closed or Drop table when its player session remains active. Buy-in does not resolve the supplied session or reject a missing/closed one. These are characterized facts, not new server permissions. A command must derive canonical entities and compare relevant observed bindings; any broader Closed/Drop policy change must be deliberate. The main financial transition wrapper currently does not automatically replay conflicts.
+
+Prices come from `getCollectionProfile` in `src/domain/reporting.ts`: hourly fee is the global `settings.defaultHourlyFee`, even if a per-game profile has a different fee. Do not change that policy while moving transport. Purchase quantities and buy-in amounts currently permit positive finite fractions; there is no cents-only rounding rule in these helpers. New validation must not silently invent one.
+
+## Small shared extraction set
+
+After this characterization, propose separately reviewable dependency-free `.mjs` plus precise `.d.mts` modules inside the deployable API root:
+
+1. Collection policy: move only `getCollectionProfile`, with renderer reporting delegating to it. Do not import the entire reporting/time-projection graph into the server.
+2. Exact time: share the millisecond calculation and `getExactTimeRemainingMinutes`/seconds wrapper, preserving rounded base milliseconds, nonnegative elapsed time and display-only ceiling. Keep mutation clocks injected.
+3. Seating: share active-table session/slot/count helpers, profile-frequency update and `seatPlayerInState`. Keep move/correction/bulk-start behavior outside this extraction until its own slice. Reuse M3 relationship/interest helpers for wrapper preparation rather than copying them.
+4. Recording: share `findCurrentPlayerSession`, paused/current remaining-time selection, `addPlayerTime` and `addPlayerBuyIn`; remaining renderer credit/correction functions should import those primitives, rather than duplicate them. Do not move all session operations at once.
+
+Before adding three orchestration copies, characterize the two existing command services and consider a focused neutral runtime extraction for original receipts/cancel barrier, bounded allocation/CAS retry, privacy, event admission and outbox. Each type can then provide a strict parser, feature gate and canonical transition. This is a proposed separate refactor; M3 remains frozen until integration finishes.
+
+## Proposed canonical preconditions, not a frozen wire schema
+
+- **Seat:** stable table/game/profile and optional selected-interest binding, requested slot or server auto-allocation, current open-table predicate/capacity and the one-active-session constraint checked atomically. Bind any initial-time purchase to the observed collection mode/rate. Resolve names and relationship choices canonically. Avoid an occupancy hash, expected seat count or global revision: different free slots/profiles should proceed concurrently. Forming-to-Running caused by another seat must not create an artificial unrelated conflict. A second operation for an already seated player must not silently consume a separate initial financial effect.
+- **Time purchase:** canonical session ID/profile/table/game/seatedAt/leftAt binding, observed authoritative rate and relevant persisted purchased/remaining/tick/enabled/credit state. Derive elapsed time and fee on the server; no client charge amount or elapsed-clock authority. Compare only fields needed for the intended rule, keeping unrelated table seats/history outside the precondition. Decide explicitly which same-session additive purchases can compose versus which credit/pause/correction changes require reconciliation; do not silently reprice an old intent.
+- **Buy-in:** canonical session identity/profile/table/game binding and observed session lifecycle fields, positive finite amount and bounded new note. Do not require unchanged accumulated totals or unrelated balances: independent valid buy-ins for the same canonical session are append operations. Resolve the canonical session instead of trusting a stale DTO. Preserve the characterized Closed-session policy until explicitly decided; a changed/missing binding is an entity conflict.
+- **All four:** same tenant/protocol/stable-ID/content fingerprint, current privacy markers, server clock/order, original bounded receipt, atomic cancellation and outbox, per-type default-off capability and truthful online confirmation. No staff-role/name payload or broad JSON patch. Keep unchanged historical notes/manual edits out of deltas. Seats/shared financial effects remain online-confirmed; local intent is not a reservation or payment confirmation.
+
+Starting with existing-profile seating is the smallest unambiguous seat vertical slice, but it does not cover typed-name creation, unlinked waitlist seating, status-only fallback or bulk table start. Those actual callers need bounded composite commands or an explicitly retained bridge before the family is declared migrated. Preserve their current profile defaults, relationship fallback and partial batch semantics in separate characterization.
+
+## Evidence
+
+The new [characterization file](../../../src/application/management/playerRecording.next.characterization.test.ts) adds seven tests before any extraction. Together with existing seat/session suites, 3 files / 35 tests passed. Existing Electron staff-authority, exact-time and collection-policy suites passed 3 files / 12 tests. The isolated root test TypeScript project passed with zero diagnostics. No M3 frozen source was modified.
+
+Captured ordering: seating calls one ISO clock, then IDs for player session, buy-in, Buy-In ledger, Check-In ledger and time fee; all share that timestamp. Time purchase calls milliseconds, ISO clock, fee ID, table-event ID; it appends both effects and preserves a 45-second fraction. Buy-in calls ID/ISO/ID/ISO and may legitimately produce distinct row timestamps. Historical ledger data above 2 MB remains referenced and unmodified. The tests also record invalid-input clock behavior, helper/wrapper differences, current price policy and current fractional amount behavior. These checks do not replace final integrated repository verification for a future implementation.

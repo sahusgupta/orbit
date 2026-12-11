@@ -24,15 +24,20 @@ const {
 describe('Orbit Player EAS build configuration', () => {
   it('locks the reviewed SDK 58 patches to their installed native runtime', () => {
     const reviewedPatches = {
-      expo: '58.0.22',
-      'expo-asset': '58.0.19',
+      expo: '58.1.2',
+      'expo-asset': '58.0.21',
       'expo-build-properties': '58.0.12',
       'expo-camera': '58.0.14',
-      'expo-constants': '58.0.14',
-      'expo-font': '58.0.11',
-      'expo-location': '58.0.20',
-      'expo-splash-screen': '58.0.12',
-      'react-native': '0.88.1'
+      'expo-constants': '58.0.16',
+      'expo-crypto': '58.0.9',
+      'expo-font': '58.0.12',
+      'expo-linear-gradient': '58.0.4',
+      'expo-location': '58.0.24',
+      'expo-secure-store': '58.0.4',
+      'expo-splash-screen': '58.0.15',
+      'expo-status-bar': '58.0.6',
+      'react-native': '0.88.2',
+      'react-native-safe-area-context': '5.11.1'
     };
     const bundledNativeModules = JSON.parse(fs.readFileSync(path.join(playerRoot, 'node_modules', 'expo', 'bundledNativeModules.json'), 'utf8'));
     for (const [name, version] of Object.entries(reviewedPatches)) {
@@ -75,6 +80,12 @@ describe('Orbit Player EAS build configuration', () => {
       expect(profile).not.toHaveProperty('config');
       expect(eas.build[profileName]).not.toHaveProperty('npm');
     }
+  });
+
+  it('resolves production submission to the verified existing Orbit App Store Connect app', async () => {
+    const accessor = EasJsonAccessor.fromProjectPath(playerRoot);
+    const profile = await EasJsonUtils.getSubmitProfileAsync(accessor, Platform.IOS, 'production');
+    expect(profile.ascAppId).toBe('6816617627');
   });
 
   it('keeps simulator compiler validation on production settings without incrementing store builds', async () => {

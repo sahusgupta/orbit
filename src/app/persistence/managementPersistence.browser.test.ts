@@ -208,6 +208,9 @@ it('forwards deferred acceptance through the public loader without evaluating or
   expect(f.attempts).toEqual([1]);
   if (loaded.status !== 'available' || !loaded.acceptReadRevision) throw new Error('Deferred read did not expose its acceptance callback.');
   expect(loaded.state).toEqual(f.state);
+  expect(loaded.revision).toBe(2);
+  expect(loaded.isReadRevisionCurrent?.()).toBe(true);
+  expect(typeof loaded.canAcceptReadRevision).toBe('function');
   expect(loaded.acceptReadRevision()).toBe(true);
   expect(canAcceptRead).toHaveBeenCalledOnce();
   expect((await publishStateToLocalOrbitBridge(f.state)).ok).toBe(true);

@@ -1,7 +1,6 @@
 import { getTimeRemainingSeconds } from './domain/operations';
 import { decodeVenueCoordinate } from './domain/venueCoordinate';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
 import { createRoot } from 'react-dom/client';
 import {
   BadgeCheck,
@@ -22,7 +21,6 @@ import type {
 } from './components/PokerTable';
 import AppShell, { type PrimaryDestination, type ShellCommand } from './components/AppShell';
 import FloorView from './components/FloorView';
-import OperationalDialog from './components/OperationalDialog';
 import StaffPinDialog from './components/StaffPinDialog';
 import {
   createBackupEnvelope,
@@ -35,6 +33,7 @@ import { createRoomDataExport, downloadTextFile } from './lib/dataExport';
 import { buildFloorActivityItems } from './features/floor/floorActivity';
 import { AccountRecoveryValidationError, recoverAccountLogin } from './lib/accountRecovery';
 import { resolveOwnerRecoveryState, type OwnerRecoveryResult } from './application/management/ownerRecoveryState';
+import { getActivePlayerSessionForProfile as getActiveProfileSession, isProfileCheckedIntoClub } from '../apps/api/src/shared/managementClubEntry.mjs';
 import {
   findUniqueProfileReference,
   hasProfileReference
@@ -51,13 +50,8 @@ import {
   todayDate,
   uid
 } from './domain/state';
-import {
-  mergeImportedProfiles,
-  parseCsvRows,
-  parsePastedProfiles,
-  profilesFromImportedRecords,
-  type ProfileImportContext
-} from './domain/profileImport';
+import type { ProfileImportContext } from './domain/profileImport';
+import { loadProfileImport } from './lib/profileImportLoader';
 import {
   correctWaitlistInterestTimestamp,
   ensureWaitlistInterest,
@@ -146,6 +140,11 @@ import {
   type StaffRequestNotice
 } from './application/management/sync/staffRequestNotifications';
 import { useManagementStartupSync } from './application/management/sync/useManagementStartupSync';
+import { useManagementCommands } from './application/management/sync/useManagementCommands';
+import type { ManagementCommand, RecordingCommandType, MovementCommandType, RecordingCommandResult } from './domain/managementCommands';
+import type { ManagementCommandSession } from './app/persistence/commands/session';
+import type { RecordingActionObservation } from './application/management/sync/recordingAction';
+import type { ManagementSnapshotContext } from './app/persistence/managementPersistenceContracts';
 import {
   useManagementStorageSync,
   useManagementUpdatePreservation
@@ -282,7 +281,10 @@ const SummaryView = React.lazy(() => import('./components/SummaryView'));
 const TableView = React.lazy(() => import('./components/TableView'));
 const TournamentsView = React.lazy(() => import('./components/TournamentsView'));
 const TournamentTvView = React.lazy(() => import('./components/TournamentTvView'));
-const TableBuyInLedger = React.lazy(() => import('./features/floor/TableBuyInLedger'));
+const TableLedgerDialog = React.lazy(() => import('./components/TableLedgerDialog'));
+const ManagementPendingWork = React.lazy(() => import('./components/ManagementPendingWork'));
+const SeatPickerDialog = React.lazy(() => import('./components/SeatPickerDialog'));
+const CashOutDialog = React.lazy(() => import('./components/CashOutDialog'));
 
 const withRouteLoadingBoundary = (
   content: React.ReactNode,
@@ -314,10 +316,14 @@ declare global {
       loadState: () => Promise<PersistedStateRecord | null>;
       loadStateForAccount: (access: PilotAccess) => Promise<PersistedStateRecord | null>;
       subscribeToManagementState?: (access: PilotAccess, onEvent: (event: { type: 'change'; revision: number } | { type: 'status'; connected: boolean }) => void) => () => void;
-      getPersistenceCapabilities?: (access?: PilotAccess) => Promise<unknown>;
+      getPersistenceCapabilities?: (access?: PilotAccess, options?: { supportedTypes?: readonly ManagementCommand['type'][] }) => Promise<unknown>;
       onManagementSaveStatus?: (callback: (status: { accountKey: string; sourceHash: string; ok: boolean; pending: boolean; revision: number; publication: { status: string } }) => void) => () => void;
-      saveState: (state: AppState) => Promise<{ ok: boolean; path: string; accountKey?: string }>;
-      preserveStateForUpdate: (requestId: string, state: AppState) => Promise<{ ok: boolean }>;
+      executeManagementCommand?: (payload: { access: PilotAccess; command: ManagementCommand }) => Promise<unknown>;
+      loadManagementChanges?: (payload: { access: PilotAccess; afterRevision: number; limit?: number; supportedTypes?: readonly ManagementCommand['type'][] }) => Promise<unknown>;
+      lookupManagementCommand?: (payload: { access: PilotAccess; operationId: string }) => Promise<unknown>;
+      cancelManagementCommand?: (payload: { access: PilotAccess; command: ManagementCommand }) => Promise<unknown>;
+      saveState: (state: AppState, context?: ManagementSnapshotContext) => Promise<{ ok: boolean; path: string; accountKey?: string }>;
+      preserveStateForUpdate: (requestId: string, state: AppState, context?: ManagementSnapshotContext) => Promise<{ ok: boolean }>;
       onPrepareForUpdate: (callback: (requestId: string) => void) => () => void;
       getUpdateStatus: () => Promise<{ state: string; version?: string; message?: string; updateReady?: boolean }>;
       installDownloadedUpdate: () => Promise<{ ok: boolean; error?: string }>;
@@ -632,6 +638,7 @@ function App() {
     staffRequestNotice
   } = useStaffRequestNotifications();
   const [notificationCenterOpen, setNotificationCenterOpen] = useState(false);
+  const [pendingWorkOpen, setPendingWorkOpen] = useState(false);
   const {
     coordinationConfig,
     gameFormatFilter,
@@ -716,9 +723,13 @@ function App() {
   } | null>(null);
   const tableMutationPendingRef = useRef(false);
   const [tableMutationPending, setTableMutationPending] = useState(false);
+  const seatRecordingPendingRef = useRef<typeof seatPicker>(null);
+  const [seatRecordingPending, setSeatRecordingPending] = useState<typeof seatPicker>(null);
   const saveSequenceRef = useRef(0);
+  const startupCacheNoticeRef = useRef<{ status: typeof saveStatus; accountKey: string; username?: string; licenseId?: string; saveSequence: number } | null>(null);
   const pendingManagementSaveCountsRef = useRef(new Map<string, number>());
   const durablePendingStatesRef = useRef(new Map<string, AppState>());
+  const commandProjectionRef = useRef<AppState | null>(null);
   const authResumeCanonicalRequiredAccountsRef = useRef(new Set<string>());
   const pendingManagementSaveRef = useRef<Promise<{ ok: boolean; error?: string }>>(
     Promise.resolve({ ok: true })
@@ -809,6 +820,24 @@ function App() {
     [state]
   );
   const activeAccountKey = getAccountKeyFromState(state);
+  const profileImportBinding = `${activeAccountKey}\u0000${state.settings.pilotAccess?.licenseId}\u0000${state.settings.accountLogin?.username.trim().toLowerCase()}\u0000${hasAuthenticated}`;
+  const profileImportScopeRef = useRef({ binding: profileImportBinding, generation: 0 });
+  if (profileImportScopeRef.current.binding !== profileImportBinding) {
+    profileImportScopeRef.current = { binding: profileImportBinding, generation: profileImportScopeRef.current.generation + 1 };
+  }
+  const commandSync = useManagementCommands({ state, hasAuthenticated, getState: () => stateRef.current,
+    authenticated: () => hasAuthenticated,
+    snapshotPending: () => (pendingManagementSaveCountsRef.current.get(getAccountKeyFromState(stateRef.current)) ?? 0) > 0
+      || durablePendingStatesRef.current.has(getAccountKeyFromState(stateRef.current)),
+    onState: (next) => { commandProjectionRef.current = next; stateRef.current = next; setState(next); setUndoAction(null); },
+    onArrivalConfirmed: (id) => {
+      const current = stateRef.current;
+      const interest = current.interests.find((row) => row.id === id);
+      if (!interest) return;
+      const next = applyWaitlistDemandPrompt(current, getWaitlistDemandPrompt(current, interest.gameId));
+      if (next !== current) void persist(next, true, { feature: 'Waitlist', action: 'Accepted table prompt' });
+    }
+  });
   const selectedTournament = useSelectedTournament(state.tournaments, selectedTournamentId);
 
   useEffect(() => {
@@ -883,6 +912,7 @@ function App() {
   } = useProfileWorkspaceSelectors({ checkInSearch, profileSearch, state, toLocalDateValue });
 
   useEffect(() => {
+    if (commandSync.pendingInterestIds.size) return;
     const seenPlayers = new Set<string>();
     const inClubPlayers = inClubInterests
       .slice()
@@ -916,17 +946,33 @@ function App() {
         `Table 1: ${tableOne.map((interest) => interest.playerName).join(', ')}\n\n` +
         `Table 2: ${tableTwo.map((interest) => interest.playerName).join(', ')}`
     );
-  }, [inClubInterests, state]);
+  }, [inClubInterests, state, commandSync.pendingInterestIds.size]);
 
   useManagementStartupSync({
     getCurrentState: () => stateRef.current,
     onPendingState: (pending) => { durablePendingStatesRef.current.set(getAccountKeyFromState(pending), pending); },
+    onOfflineCacheLoaded: (next, status) => { startupCacheNoticeRef.current = { status, accountKey: getAccountKeyFromState(next),
+      username: next.settings.accountLogin?.username, licenseId: next.settings.pilotAccess?.licenseId, saveSequence: saveSequenceRef.current }; },
     hasAuthenticated,
     setHasAuthenticated,
     setSaveStatus,
     setState,
     clearUndo: () => setUndoAction(null)
   });
+
+  useEffect(() => {
+    const notice = startupCacheNoticeRef.current;
+    if (!notice) return;
+    if (notice.status !== saveStatus || notice.accountKey !== activeAccountKey || notice.username !== state.settings.accountLogin?.username
+      || notice.licenseId !== state.settings.pilotAccess?.licenseId || notice.saveSequence !== saveSequenceRef.current || !hasAuthenticated) {
+      startupCacheNoticeRef.current = null;
+      return;
+    }
+    if (commandSync.status?.ready && commandSync.getSession()?.canConfirmStartupState()) {
+      startupCacheNoticeRef.current = null;
+      setSaveStatus({ state: 'saved', message: 'Server state confirmed' });
+    }
+  }, [saveStatus, activeAccountKey, state.settings.accountLogin?.username, state.settings.pilotAccess?.licenseId, hasAuthenticated, commandSync.status]);
 
   useEffect(() => {
     document.body.classList.toggle('low-light', state.settings.lowLight);
@@ -963,7 +1009,14 @@ function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  useManagementUpdatePreservation(state);
+  useManagementUpdatePreservation(state, {
+    getState: () => commandSync.getSession()?.getCanonicalState() ?? stateRef.current,
+    getContext: () => commandSync.getSession()?.getPreservationContext(),
+    beforePreserve: async () => {
+      if (commandSync.enabled && !commandSync.getSession()) throw new Error('Pending-work recovery must complete before restarting.');
+      await commandSync.getSession()?.beforePreserve();
+    }
+  });
   useEffect(() => window.tableManagerDesktop?.onManagementSaveStatus?.((status) => {
     if (status.accountKey !== getAccountKeyFromState(stateRef.current)
       || (pendingManagementSaveCountsRef.current.get(status.accountKey) ?? 0) > 0) return;
@@ -975,6 +1028,11 @@ function App() {
       if (sourceHash !== status.sourceHash || stateRef.current !== visible || saveSequenceRef.current !== generation
         || durablePendingStatesRef.current.get(status.accountKey) !== retained
         || authResumeCanonicalRequiredAccountsRef.current.has(status.accountKey)) return;
+      const session = commandSync.getSession();
+      if (session && session.getView().mode !== 'disabled') {
+        setSaveStatus({ state: 'saving', message: 'Server saved; recovering room state' });
+        return;
+      }
       durablePendingStatesRef.current.delete(status.accountKey);
       setSaveStatus({ state: status.publication.status === 'failed' ? 'error' : 'saved', message: status.publication.status === 'published'
         ? 'Server saved; player projection published'
@@ -989,11 +1047,11 @@ function App() {
       .catch(() => undefined);
   }, []);
 
-  useManagementPilotAccessRefresh({ getCurrentState: () => stateRef.current, setState, state });
+  useManagementPilotAccessRefresh({ getCurrentState: () => stateRef.current, setState, state, canMirrorState: () => !commandSync.enabled });
 
   useSettingsWorkspaceSync({ setClubDraft, setHasAuthenticated, state });
 
-  useManagementStorageSync(setState, () => setUndoAction(null));
+  useManagementStorageSync(setState, () => setUndoAction(null), !commandSync.enabled);
 
   useEffect(() => {
     const syncRoute = () => {
@@ -1005,13 +1063,32 @@ function App() {
   }, []);
 
   useManagementPlayerUpdateSync({
+    pollEnabled: !commandSync.enabled || durablePendingStatesRef.current.has(activeAccountKey)
+      || authResumeCanonicalRequiredAccountsRef.current.has(activeAccountKey)
+      || (pendingManagementSaveCountsRef.current.get(activeAccountKey) ?? 0) > 0,
     isManagementSavePending: (accountKey) => (pendingManagementSaveCountsRef.current.get(accountKey) ?? 0) > 0,
-    onAuthoritativeState: (canonical) => {
+    onAuthoritativeState: async (canonical, revision, readContext) => {
       const accountKey = getAccountKeyFromState(canonical);
-      authResumeCanonicalRequiredAccountsRef.current.delete(accountKey);
-      if (durablePendingStatesRef.current.delete(accountKey)) {
-        setSaveStatus({ state: 'saved', message: 'Server state confirmed' });
-      }
+      const generation = saveSequenceRef.current;
+      const source = stateRef.current;
+      const session = commandSync.getSession();
+      const current = () => generation === saveSequenceRef.current && getAccountKeyFromState(stateRef.current) === accountKey
+        && (!readContext || readContext.isReadRevisionCurrent());
+      if (!current()) return { accepted: false };
+      await session?.acceptCheckpoint(canonical, revision);
+      if (!current() || (session && commandSync.getSession() !== session)) return { accepted: false };
+      const projection = stateRef.current;
+      if (projection !== source && (!session || commandProjectionRef.current !== projection)) return { accepted: false };
+      return {
+        accepted: true,
+        ...(projection !== source ? { projectedState: projection } : {}),
+        finalize: () => {
+          if (!current() || stateRef.current !== projection) return false;
+          authResumeCanonicalRequiredAccountsRef.current.delete(accountKey);
+          if (durablePendingStatesRef.current.delete(accountKey)) setSaveStatus({ state: 'saved', message: 'Server state confirmed' });
+          return true;
+        }
+      };
     },
     activeAccountKey,
     announceIncomingPlayerRequest,
@@ -1138,6 +1215,16 @@ function App() {
       mutationDiagnostic(action, 'preflight-rejected', { payloadBytes, contributions: JSON.stringify(getManagementStatePayloadContributions(next)) });
       return Promise.resolve({ ok: false, status: 'preflight-rejected', error: payloadError });
     }
+    let snapshotContext: ManagementSnapshotContext | undefined;
+    const changesAccount = candidateAccount !== getAccountKeyFromState(stateRef.current);
+    const commandSession = changesAccount ? undefined : commandSync.getSession();
+    try { snapshotContext = changesAccount && commandSync.getSession() ? { expectedRevision: 0 } : commandSync.getSnapshotContext(); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : 'Recover pending work before accepting this action.';
+      setSaveStatus({ state: 'error', message });
+      return Promise.resolve({ ok: false, status: 'busy', error: message });
+    }
+    let snapshotRetained = false;
     mutationDiagnostic(action, 'preflight-accepted', { payloadBytes });
     const previousState = stateRef.current;
     const previousAccountKey = getAccountKeyFromState(previousState);
@@ -1163,9 +1250,10 @@ function App() {
       .catch(() => ({ ok: false }))
       .then(() => {
         mutationDiagnostic(action, 'persistence-invoked', { payloadBytes });
-        return saveManagementState(next);
+        return saveManagementState(next, snapshotContext);
       })
       .then((result) => {
+        snapshotRetained = Boolean(result.pending);
         if (result.pending) durablePendingStatesRef.current.set(nextAccountKey, next);
         else if (result.ok) durablePendingStatesRef.current.delete(nextAccountKey);
         if (saveSequence === saveSequenceRef.current && getAccountKeyFromState(stateRef.current) === nextAccountKey) {
@@ -1195,10 +1283,11 @@ function App() {
         }
         return { ok: false, status: 'save-failed', error: message } as const;
       })
-      .finally(() => {
+      .finally(async () => {
         const remainingSaves = (pendingManagementSaveCountsRef.current.get(nextAccountKey) ?? 1) - 1;
         if (remainingSaves > 0) pendingManagementSaveCountsRef.current.set(nextAccountKey, remainingSaves);
         else pendingManagementSaveCountsRef.current.delete(nextAccountKey);
+        await commandSession?.snapshotFinished(snapshotRetained);
       });
     pendingManagementSaveRef.current = pendingSave;
     return pendingSave;
@@ -1400,7 +1489,7 @@ function App() {
       const pending = persist(transition.state, true, usage);
       const attemptedState = stateRef.current;
       const result = await pending;
-      if (!result.ok && !result.pending && result.status !== 'preflight-rejected') {
+      if (!result.ok && !result.pending && result.status !== 'preflight-rejected' && result.status !== 'busy') {
         // Financial/table actions are never replayed automatically after conflicts.
         // Wait out queued saves and reject a reload overtaken by a newer local edit.
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1539,6 +1628,16 @@ function App() {
   };
 
   const updateInterest = (id: string, patch: Partial<Interest>) => {
+    if (commandSync.enabled && patch.status === 'Arrived' && Object.keys(patch).length === 1) {
+      const session = commandSync.getSession();
+      if (!session) { setSaveStatus({ state: 'error', message: 'Recovering protected pending work. Wait before accepting another arrival.' }); return; }
+      void session.enqueueArrival(id).then(() => {
+        if (session.isCurrent()) setSaveStatus({ state: 'saving', message: 'Pending server confirmation' });
+      }).catch((error) => {
+        if (session.isCurrent()) setSaveStatus({ state: 'error', message: error instanceof Error ? error.message : 'This arrival could not be safely queued. Existing work is retained.' });
+      });
+      return;
+    }
     const result = patchWaitlistInterest(state, id, patch, { nowIso });
     persist(
       applyWaitlistDemandPrompt(result.state, result.demandPrompt),
@@ -1553,11 +1652,25 @@ function App() {
     persist(correctWaitlistInterestTimestamp(state, id, key, nextValue, { createId: uid, nowIso }));
   };
 
+  const recordSeatCorrection = (playerSession: PlayerSession | undefined, sessionId: string, seatNumber: number | undefined) => {
+    const table = playerSession ? state.sessions.find((row) => row.id === playerSession.tableId) : undefined;
+    return runRecording('session.seat.correct', (session) => {
+      if (!playerSession || !table) return Promise.reject(new Error('Review the current player, table and seat before trying again.'));
+      return session.correctPlayerSeat({ playerSessionId: sessionId, seatNumber: seatNumber ?? 0 });
+    }, playerSession && table ? { type: 'session.seat.correct', playerSession, table } : undefined);
+  };
+
   const updatePlayerSession = (sessionId: string, patch: Partial<PlayerSession>, editKey: string) => {
+    if (editKey === 'seatNumber' && Object.hasOwn(patch, 'seatNumber') && Object.keys(patch).length === 1) {
+      const recorded = recordSeatCorrection(state.playerSessions.find((row) => row.id === sessionId), sessionId, patch.seatNumber);
+      if (recorded) return recorded;
+    }
     persist(correctPlayerSession(state, sessionId, patch, editKey, { createId: uid, nowIso }));
   };
 
   const changePlayerSeat = (playerSession: PlayerSession, seatNumber: number) => {
+    const recorded = recordSeatCorrection(playerSession, playerSession.id, seatNumber);
+    if (recorded) return recorded;
     const error = getPlayerSeatChangeError(state, playerSession, seatNumber);
     if (error) {
       window.alert(error);
@@ -1570,8 +1683,37 @@ function App() {
     persist(setTableCollectionModeInState(state, sessionId, collectionMode, { nowIso }));
   };
 
+  const runRecording = (type: RecordingCommandType | MovementCommandType, submit: (session: ManagementCommandSession) => Promise<RecordingCommandResult>, observation?: RecordingActionObservation) => {
+    if (!commandSync.isCurrentBinding()) return Promise.resolve<ManagementMutationResult>({ ok: false, status: 'preflight-rejected', error: 'The original account is no longer active. Its pending work remains protected.' });
+    const session = commandSync.getSession();
+    const support = type === 'session.move' || type === 'session.seat.correct'
+      ? (session?.getView().movementTypes ?? commandSync.movementTypes)?.[type]
+      : (session?.getView().recordingTypes ?? commandSync.recordingTypes)?.[type];
+    if (!support?.routed && !(commandSync.enabled && !session)) return undefined;
+    const previousStatus = saveStatus;
+    const completion = session ? session.requestRecordingAction(() => submit(session), observation)
+      : Promise.resolve<ManagementMutationResult>({ ok: false, status: 'preflight-rejected', error: 'Preparing protected pending work. Wait for current room confirmation before submitting.' });
+    return completion.then((result) => {
+      if (session && !session.isCurrent()) return { ok: false, status: 'save-failed', error: 'The original account is no longer active. Its pending work remains protected.' } as const;
+      setSaveStatus((current) => current !== previousStatus || (session && !session.isCurrent()) ? current : result.ok
+        ? { state: 'saved', message: 'Server state confirmed' } : { state: 'error', message: result.error });
+      return result.ok && session ? { ...result, isCurrent: () => session.isCurrent() } : result;
+    });
+  };
+
   const addPlayerTime = async (playerSession: PlayerSession, minutes: number) => {
     mutationDiagnostic('addPlayerTime', 'handler-entered');
+    const renderedTable = state.sessions.find((candidate) => candidate.id === playerSession.tableId);
+    const recorded = runRecording('session.time.purchase', (session) => session.purchaseTime({ playerSessionId: playerSession.id, minutes }), {
+      type: 'session.time.purchase', playerSession, hourlyFee: state.settings.defaultHourlyFee,
+      timeCollection: Boolean(renderedTable?.collectionMode === 'Time' || renderedTable?.timeFeeBased)
+    });
+    if (recorded) {
+      const draft = floorWorkspace.customTimeDrafts[playerSession.id];
+      const saved = await recorded;
+      if (saved.ok) setCustomTimeDrafts((drafts) => saved.isCurrent?.() !== false && drafts[playerSession.id] === draft ? { ...drafts, [playerSession.id]: '' } : drafts);
+      return saved;
+    }
     const result = addPlayerTimeInState(stateRef.current, playerSession, minutes, { createId: uid, nowIso, nowMs: Date.now });
     if (!result.ok) {
       if (result.error) window.alert(result.error);
@@ -1650,6 +1792,12 @@ function App() {
     const draft = buyInDrafts[playerSession.id] ?? { amount: '', note: '' };
     const amount = amountOverride ?? Number(draft.amount);
     const note = noteOverride ?? draft.note.trim();
+    const recorded = runRecording('session.buyIn', (session) => session.recordBuyIn({ playerSessionId: playerSession.id, amount, note }), { type: 'session.buyIn', playerSession });
+    if (recorded) {
+      const saved = await recorded;
+      if (saved.ok) setBuyInDrafts((drafts) => saved.isCurrent?.() !== false && drafts[playerSession.id] === draft ? { ...drafts, [playerSession.id]: { amount: '', note: '' } } : drafts);
+      return saved;
+    }
     const result = addPlayerBuyIn(stateRef.current, playerSession, amount, note, { createId: uid, nowIso });
     if (!result.ok) {
       if (result.error) window.alert(result.error);
@@ -1835,55 +1983,6 @@ function App() {
     return sourceState;
   };
 
-  const getSeatPickerCandidates = (session: GameSession, query = '') => {
-    const seatedProfileIds = new Set(
-      state.playerSessions
-        .filter((playerSession) => !playerSession.leftAt)
-        .map((playerSession) => playerSession.profileId)
-        .filter(Boolean)
-    );
-    const seatedNames = new Set(
-      state.playerSessions
-        .filter((playerSession) => !playerSession.leftAt)
-        .map((playerSession) => playerSession.playerName.trim().toLowerCase())
-        .filter(Boolean)
-    );
-    const queryParts = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return state.profiles
-      .filter((profile) => {
-        if (seatedProfileIds.has(profile.id) || seatedNames.has(profile.name.trim().toLowerCase())) return false;
-        if (!queryParts.length) return true;
-        const haystack = [
-          profile.name,
-          profile.phone,
-          profile.preferredStakes,
-          profile.notes,
-          ...(profile.preferredGameIds || []).map((gameId) => state.games.find((game) => game.id === gameId)?.name || gameId)
-        ].join(' ').toLowerCase();
-        return queryParts.every((part) => haystack.includes(part));
-      })
-      .map((profile) => {
-        const activeInterest = findUniqueProfileReference(
-          state.interests,
-          state.profiles,
-          profile,
-          (interest) => activeInterestStatuses.includes(interest.status)
-        );
-        const preferredGame = state.games.find((game) => game.id === (profile.preferredGameIds?.[0] || profile.preferredGameId));
-        const isCheckedIn = Boolean(activeInterest?.status === 'Arrived' || activeInterest?.status === 'Seated');
-        const gameContext = activeInterest
-          ? state.games.find((game) => game.id === activeInterest.gameId)?.name
-          : preferredGame?.name;
-        return {
-          profile,
-          activeInterest,
-          isCheckedIn,
-          gameContext: gameContext || state.games.find((game) => game.id === session.gameId)?.name || 'Any game'
-        };
-      })
-      .sort((left, right) => Number(right.isCheckedIn) - Number(left.isCheckedIn) || left.profile.name.localeCompare(right.profile.name));
-  };
-
   const setSeatPickerError = (error: string) => {
     setSeatPicker((current) => (current ? { ...current, error } : current));
   };
@@ -1908,6 +2007,8 @@ function App() {
     initialBuyIn?: number
   ) => {
     mutationDiagnostic('seatProfileAtTable', 'handler-entered');
+    if (!commandSync.isCurrentBinding()) return { ok: false, status: 'preflight-rejected', error: 'The original account is no longer active. Its pending work remains protected.' } as const;
+    const renderedTable = session;
     const currentState = stateRef.current;
     const currentSession = currentState.sessions.find((candidate) => candidate.id === session.id);
     const currentProfile = currentState.profiles.find((candidate) => candidate.id === profile.id);
@@ -1931,6 +2032,24 @@ function App() {
     if (initialBuyIn !== undefined && (!Number.isFinite(initialBuyIn) || initialBuyIn <= 0)) {
       setSeatPickerError('Enter a valid initial buy-in amount.');
       return;
+    }
+    const submittedPicker = seatPicker;
+    if (submittedPicker && seatRecordingPendingRef.current === submittedPicker) return;
+    const recorded = runRecording('player.seat', (commands) => commands.seatProfile({ profileId: profile.id, tableId: session.id,
+      requestedSeatNumber: seatNumber, ...(timeMinutes ? { initialTimeMinutes: timeMinutes } : {}), ...(initialBuyIn !== undefined ? { initialBuyIn } : {}) }), {
+      type: 'player.seat', tableId: renderedTable.id, gameId: renderedTable.gameId,
+      timeCollection: Boolean(renderedTable.collectionMode === 'Time' || renderedTable.timeFeeBased),
+      ...(timeMinutes ? { hourlyFee: state.settings.defaultHourlyFee } : {})
+    });
+    if (recorded) {
+      seatRecordingPendingRef.current = submittedPicker; setSeatRecordingPending(submittedPicker);
+      try {
+        const saved = await recorded;
+        setSeatPicker((current) => current !== submittedPicker || (saved.ok && saved.isCurrent?.() === false) ? current : saved.ok ? null : current ? { ...current, error: saved.error } : current);
+        return saved;
+      } finally {
+        if (seatRecordingPendingRef.current === submittedPicker) { seatRecordingPendingRef.current = null; setSeatRecordingPending(null); }
+      }
     }
     const timestamp = nowIso();
     const alreadyInClub = hasProfileReference(
@@ -2165,6 +2284,13 @@ function App() {
   };
 
   const movePlayerToTable = (playerSession: PlayerSession, targetTableId: string) => {
+    const sourceTable = state.sessions.find((row) => row.id === playerSession.tableId) ?? null;
+    const targetTable = state.sessions.find((row) => row.id === targetTableId);
+    const recorded = runRecording('session.move', (session) => {
+      if (!targetTable) return Promise.reject(new Error('Review the current target table before trying again.'));
+      return session.movePlayerSession({ playerSessionId: playerSession.id, targetTableId, preferredSourceSeat: playerSession.seatNumber ?? 0 });
+    }, targetTable ? { type: 'session.move', playerSession, sourceTable, targetTable } : undefined);
+    if (recorded) return recorded;
     const result = movePlayerToTableInState(state, playerSession, targetTableId, { createId: uid, nowIso });
     if (!result.ok) {
       if (result.error) window.alert(result.error);
@@ -2202,13 +2328,7 @@ function App() {
   };
 
   const getActivePlayerSessionForProfile = (sourceState: AppState, profile: PlayerProfile) =>
-    sourceState.playerSessions.find((session) => session.profileId === profile.id && !session.leftAt) ??
-    findUniqueProfileReference(
-      sourceState.playerSessions,
-      sourceState.profiles,
-      profile,
-      (session) => !session.leftAt
-    );
+    getActiveProfileSession(sourceState, profile);
 
   const getActivePlayerSessionForInterest = (sourceState: AppState, interest: Interest) => {
     if (interest.profileId) {
@@ -2647,14 +2767,23 @@ function App() {
   };
 
   const addProfileToClub = (profile: PlayerProfile) => {
+    const commandSession = commandSync.getSession();
+    if (commandSync.profileCheckInRouted || commandSession?.getView().profileCheckInRouted) {
+      const session = commandSession;
+      if (!session) return Promise.resolve(false);
+      return session.requestProfileCheckIn(profile.id, { setStatus: setSaveStatus, onConfirmed: (preferredGameId) => {
+          const current = stateRef.current;
+          const next = applyWaitlistDemandPrompt(current, getWaitlistDemandPrompt(current, preferredGameId));
+          if (next !== current) void persist(next, true, { feature: 'Profiles', action: 'Accepted table prompt' });
+      } });
+    }
     const timestamp = nowIso();
     let demandChoice: string | null | undefined;
     const preferredGameId = profile.preferredGameIds?.[0] || profile.preferredGameId;
     return commitStaffTransition((sourceState) => {
       const currentProfile = sourceState.profiles.find((candidate) => candidate.id === profile.id);
       if (!currentProfile) return sourceState;
-      const alreadyCheckedIn = Boolean(getActivePlayerSessionForProfile(sourceState, currentProfile)) ||
-        hasProfileReference(getInClubInterests(sourceState), sourceState.profiles, currentProfile);
+      const alreadyCheckedIn = isProfileCheckedIntoClub(sourceState, currentProfile);
       if (alreadyCheckedIn) return sourceState;
 
       const result = checkProfileIntoClub(
@@ -2767,8 +2896,9 @@ function App() {
     validTableTags: gameQualityTags
   };
 
-  const commitImportedProfiles = async (imported: PlayerProfile[]) => {
-    if (!imported.length) return 0;
+  const commitImportedProfiles = async (imported: PlayerProfile[],
+    mergeImportedProfiles: typeof import('./domain/profileImport').mergeImportedProfiles, isCurrent: () => boolean) => {
+    if (!isCurrent() || !imported.length) return 0;
     const currentState = stateRef.current;
     const result = mergeImportedProfiles(currentState.profiles, imported);
     if (!result.importedProfiles.length) return 0;
@@ -2785,34 +2915,49 @@ function App() {
 
   const importProfileFile = async (file?: File) => {
     if (!file) return;
+    const generation = profileImportScopeRef.current.generation;
+    const isCurrent = () => profileImportScopeRef.current.generation === generation && commandSync.isCurrentBinding();
+    const draftAtStart = importText;
+    if (!isCurrent()) return;
     try {
       if (file.name.toLowerCase().endsWith('.csv')) {
         await validateLocalImport(file, 'profile-csv');
-        const rows = parseCsvRows(await file.text());
-        const importedCount = await commitImportedProfiles(profilesFromImportedRecords(rows, profileImportContext));
+        const [importer, text] = await Promise.all([loadProfileImport(), file.text()]);
+        if (!isCurrent()) return;
+        const rows = importer.parseCsvRows(text);
+        const importedCount = await commitImportedProfiles(importer.profilesFromImportedRecords(rows, profileImportContext), importer.mergeImportedProfiles, isCurrent);
+        if (!isCurrent()) return;
         setProfileImportMessage(importedCount ? `Imported ${importedCount} player${importedCount === 1 ? '' : 's'} into this club.` : 'No new player records were found in this file.');
-        setImportText('');
+        setImportText(current => current === draftAtStart ? '' : current);
         return;
       }
       await validateLocalImport(file, 'profile-xlsx');
-      const { parseProfileWorkbookRecords } = await import('./lib/profileWorkbookImport');
+      const [importer, { parseProfileWorkbookRecords }] = await Promise.all([loadProfileImport(), import('./lib/profileWorkbookImport')]);
       const rows = await parseProfileWorkbookRecords(await file.arrayBuffer());
-      const importedCount = await commitImportedProfiles(profilesFromImportedRecords(rows, profileImportContext));
+      if (!isCurrent()) return;
+      const importedCount = await commitImportedProfiles(importer.profilesFromImportedRecords(rows, profileImportContext), importer.mergeImportedProfiles, isCurrent);
+      if (!isCurrent()) return;
       setProfileImportMessage(importedCount ? `Imported ${importedCount} player${importedCount === 1 ? '' : 's'} into this club.` : 'No new player records were found in this file.');
-      setImportText('');
+      setImportText(current => current === draftAtStart ? '' : current);
     } catch (error) {
-      setProfileImportMessage(error instanceof Error ? error.message : 'Unable to import that player file.');
+      if (isCurrent()) setProfileImportMessage(error instanceof Error ? error.message : 'Unable to import that player file.');
     }
   };
 
   const importProfiles = async () => {
-    if (!importText.trim()) return;
+    const text = importText;
+    const generation = profileImportScopeRef.current.generation;
+    const isCurrent = () => profileImportScopeRef.current.generation === generation && commandSync.isCurrentBinding();
+    if (!text.trim() || !isCurrent()) return;
     try {
-      const importedCount = await commitImportedProfiles(parsePastedProfiles(importText, profileImportContext));
+      const importer = await loadProfileImport();
+      if (!isCurrent()) return;
+      const importedCount = await commitImportedProfiles(importer.parsePastedProfiles(text, profileImportContext), importer.mergeImportedProfiles, isCurrent);
+      if (!isCurrent()) return;
       setProfileImportMessage(importedCount ? `Imported ${importedCount} player${importedCount === 1 ? '' : 's'} into this club.` : 'No new player records were found in this text.');
-      setImportText('');
+      setImportText(current => current === text ? '' : current);
     } catch (error) {
-      setProfileImportMessage(error instanceof Error ? error.message : 'Unable to import those player records.');
+      if (isCurrent()) setProfileImportMessage(error instanceof Error ? error.message : 'Unable to import those player records.');
     }
   };
 
@@ -4137,12 +4282,21 @@ function App() {
       metadata: { originalAction: undoAction.label }
     });
   };
+  const syncStatus = {
+    saveState: saveStatus.state,
+    syncLabel: commandSync.enabled && saveStatus.state !== 'error' ? commandSync.label || 'Recovering room updates' : undefined,
+    syncWarning: commandSync.enabled && commandSync.warning,
+    onReviewSync: commandSync.enabled || commandSync.retainedCount ? () => setPendingWorkOpen(true) : undefined
+  };
+  const pendingWorkDialog = pendingWorkOpen && <React.Suspense fallback={<p role="status">Opening protected pending work…</p>}><ManagementPendingWork
+    key={`${getAccountKeyFromState(state)}\u0000${state.settings.pilotAccess?.licenseId}\u0000${state.settings.accountLogin?.username.trim().toLowerCase()}`}
+    getSession={commandSync.getSession} state={state} status={commandSync.status} onClose={() => setPendingWorkOpen(false)} /></React.Suspense>;
   const withShell = (active: PrimaryDestination, content: React.ReactNode) => (
     <AppShell
       active={active}
       clubName={state.settings.clubAccount?.clubName || 'Orbit Club'}
       operator={activeStaffAccount?.name}
-      saveState={saveStatus.state}
+      {...syncStatus}
       canUndo={Boolean(undoAction)}
       undoLabel={undoAction?.label}
       onUndo={undoLastAction}
@@ -4156,6 +4310,7 @@ function App() {
       }}
       commands={shellCommands}
     >
+      {pendingWorkDialog}
       {staffRequestNotice ? (
         <section className="staff-request-notice" role="status" aria-live="polite">
           <div className="staff-request-notice-copy">
@@ -4241,7 +4396,7 @@ function App() {
           onSubmit={(pin) => resolveStaffPinRequest(pin)}
         />
       ) : null}
-      {saveStatus.state === 'error' && (route === 'floor' || route === 'table') ? <div className="seat-picker-error" role="alert">{saveStatus.message}</div> : null}
+      {saveStatus.state === 'error' && (route === 'floor' || route === 'table' || route === 'profiles') ? <div className="seat-picker-error" role="alert">{saveStatus.message}</div> : null}
       {withRouteLoadingBoundary(content)}
     </AppShell>
   );
@@ -4250,6 +4405,7 @@ function App() {
     return (
       <main className="access-shell">
         <section className="access-card">
+          {commandSync.retainedCount > 0 && <p role="status">{commandSync.retainedCount} pending updates remain protected on this device. Sign in to their original venue and account to recover them.</p>}
           <div className="access-brand">
             <div className="access-icon">
               <LockKeyhole size={28} />
@@ -4293,6 +4449,7 @@ function App() {
     return (
       <main className="access-shell">
         <section className="access-card">
+          {commandSync.retainedCount > 0 && <p role="status">{commandSync.retainedCount} pending updates remain protected on this device. Sign in to their original venue and account to recover them.</p>}
           <div className="access-brand">
             <div className="access-icon">
               <LockKeyhole size={28} />
@@ -4346,6 +4503,7 @@ function App() {
     return (
       <main className="access-shell">
         <section className="access-card">
+          {commandSync.retainedCount > 0 && <p role="status">{commandSync.retainedCount} pending updates remain protected on this device. Sign in to their original venue and account to recover them.</p>}
           <div className="access-brand">
             <div className="access-icon">
               <LockKeyhole size={28} />
@@ -4706,6 +4864,7 @@ function App() {
     return withShell('players', (
       <ProfilesView
         state={state}
+        pendingProfileIds={commandSync.pendingProfileIds}
         activeMemberProfiles={activeMemberProfiles}
         approvedMembershipProfiles={approvedMembershipProfiles}
         archivedProfiles={archivedProfiles}
@@ -4843,171 +5002,31 @@ function App() {
 
   const quickAddOpenSeatSessions = form.status === 'Seated' ? getOpenSeatSessions(form.gameId) : [];
 
-  const seatPickerSession = seatPicker
-    ? state.sessions.find((session) => session.id === seatPicker.sessionId && session.status !== 'Closed' && session.status !== 'Failed to Start')
-    : undefined;
-  const seatPickerIsTimeCollection = Boolean(seatPickerSession && (seatPickerSession.collectionMode === 'Time' || seatPickerSession.timeFeeBased));
-  const seatPickerCandidates = seatPickerSession ? getSeatPickerCandidates(seatPickerSession, seatPicker?.search ?? '') : [];
-  const seatPickerGame = seatPickerSession ? state.games.find((game) => game.id === seatPickerSession.gameId) : undefined;
-  const seatPickerTypedName = seatPicker?.search.trim() ?? '';
-  const seatPickerTypedProfile = seatPickerTypedName
-    ? state.profiles.find((profile) => profile.name.trim().toLowerCase() === seatPickerTypedName.toLowerCase())
-    : undefined;
-  const showSeatPickerTypedName = Boolean(seatPickerSession && seatPickerTypedName);
-  const seatPickerInitialBuyIn = seatPicker?.initialBuyIn.trim() ? Number(seatPicker.initialBuyIn) : undefined;
-  const seatPickerModal = seatPicker && seatPickerSession ? (
-    <OperationalDialog backdropClassName="modal-backdrop seat-picker-backdrop" onClose={() => setSeatPicker(null)}>
-      <section className="seat-picker-modal">
-        <div className="seat-picker-head">
-          <div>
-            <span>{seatPickerSession.label} - {seatPickerGame?.name ?? 'Table'}</span>
-            <Dialog.Title asChild><h2>Seat {seatPicker.seatNumber}<span className="sr-only"> player</span></h2></Dialog.Title>
-          </div>
-          <button className="icon-button" type="button" onClick={() => setSeatPicker(null)} title="Close player picker">
-            <X size={18} />
-          </button>
-        </div>
-        <form
-          className="seat-picker-controls"
-          onSubmit={(event) => {
-            event.preventDefault();
-            seatTypedNameAtTable(seatPickerSession, seatPicker.seatNumber, seatPickerTypedName, Number(seatPicker.timeMinutes), seatPickerInitialBuyIn);
-          }}
-        >
-          <input
-            data-dialog-initial-focus
-            aria-label="Player name or search"
-            value={seatPicker.search}
-            onChange={(event) => setSeatPicker((current) => current ? { ...current, search: event.target.value, error: undefined } : current)}
-            placeholder="Type player name and press Enter"
-          />
-          <label>
-            Seat #
-            <input
-              value={seatPicker.seatNumber || ''}
-              onChange={(event) =>
-                setSeatPicker((current) => current ? { ...current, seatNumber: Number(event.target.value), error: undefined } : current)
-              }
-              type="number"
-              min="1"
-              max={seatPickerSession.maxSeats}
-              step="1"
-            />
-          </label>
-          <label>
-            Initial buy-in
-            <input
-              value={seatPicker.initialBuyIn}
-              onChange={(event) => setSeatPicker((current) => current ? { ...current, initialBuyIn: event.target.value, error: undefined } : current)}
-              type="number"
-              min="0"
-              step="1"
-              placeholder="$"
-            />
-          </label>
-          {seatPickerIsTimeCollection ? (
-            <label>
-              Time bought
-              <input
-                value={seatPicker.timeMinutes}
-                onChange={(event) => setSeatPicker((current) => current ? { ...current, timeMinutes: event.target.value, error: undefined } : current)}
-                type="number"
-                min="0"
-                step="1"
-                placeholder="Optional"
-              />
-            </label>
-          ) : null}
-          <button className="primary-button" type="submit" disabled={tableMutationPending || !seatPickerTypedName || !seatPicker.seatNumber}>
-            <Plus size={16} />
-            Seat Player
-          </button>
-        </form>
-        {tableMutationPending ? <div role="status">Saving to server…</div> : null}
-        {seatPicker.error ? <div role="alert" className="seat-picker-error">{seatPicker.error}</div> : null}
-        <div className="seat-picker-list">
-          {showSeatPickerTypedName ? (
-            <button
-              className="seat-picker-card"
-              type="button"
-              onClick={() => seatTypedNameAtTable(seatPickerSession, seatPicker.seatNumber, seatPickerTypedName, Number(seatPicker.timeMinutes), seatPickerInitialBuyIn)}
-              disabled={tableMutationPending || !seatPicker.seatNumber}
-            >
-              <div className="seat-picker-avatar">{seatPickerTypedName.slice(0, 1).toUpperCase()}</div>
-              <div>
-                <strong>{seatPickerTypedName}</strong>
-                <span>{seatPickerGame?.name ?? 'Table'}</span>
-                <small>{seatPickerTypedProfile ? 'Load existing profile and seat' : 'Create profile automatically and seat'}</small>
-              </div>
-              <em>{seatPickerTypedProfile ? 'Profile' : 'New'}</em>
-            </button>
-          ) : null}
-          {seatPickerCandidates.length ? (
-            seatPickerCandidates.map(({ profile, activeInterest, isCheckedIn, gameContext }) => (
-              <button
-                className="seat-picker-card"
-                key={profile.id}
-                type="button"
-                onClick={() => seatProfileAtTable(seatPickerSession, seatPicker.seatNumber, profile, Number(seatPicker.timeMinutes), seatPickerInitialBuyIn)}
-                disabled={tableMutationPending || !seatPicker.seatNumber}
-              >
-                <div className="seat-picker-avatar">{profile.name.slice(0, 1).toUpperCase()}</div>
-                <div>
-                  <strong>{profile.name}</strong>
-                  <span>{gameContext}</span>
-                  <small>{isCheckedIn ? `Checked in${activeInterest?.status ? ` - ${activeInterest.status}` : ''}` : 'Not checked in - will check in now'}</small>
-                </div>
-                <em>{formatHours(profile.totalTimePlayedHours || 0)}</em>
-              </button>
-            ))
-          ) : (
-            <p className="muted-copy">
-              {showSeatPickerTypedName ? 'No existing profile matches. Press Enter or Seat Player to create one and seat them.' : 'Type a player name to seat them here.'}
-            </p>
-          )}
-        </div>
-      </section>
-    </OperationalDialog>
+  const seatPickerModal = seatPicker ? (
+    <RecoveryBoundary label="Seat picker"><React.Suspense fallback={<p role="status">Opening player picker…</p>}>
+      <SeatPickerDialog seatPicker={seatPicker} tables={state.sessions}
+        state={{ profiles: state.profiles, interests: state.interests, playerSessions: state.playerSessions, games: state.games }}
+        seatPickerRecordingPending={seatPicker === seatRecordingPending}
+        tableMutationPending={tableMutationPending} pendingProfileIds={commandSync.pendingProfileIds} setSeatPicker={setSeatPicker}
+        seatTypedNameAtTable={seatTypedNameAtTable} seatProfileAtTable={seatProfileAtTable} formatHours={formatHours} />
+    </React.Suspense></RecoveryBoundary>
   ) : null;
 
   const cashOutPlayerSession = cashOutDraft
     ? state.playerSessions.find((playerSession) => playerSession.id === cashOutDraft.playerSessionId)
     : undefined;
   const cashOutModal = cashOutDraft && cashOutPlayerSession ? (
-    <OperationalDialog backdropClassName="modal-backdrop cash-out-backdrop" onClose={() => setCashOutDraft(null)} fallbackFocusRef={cashOutFallbackFocusRef}>
-      <form
-        className="cash-out-modal"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          const amountInput = cashOutDraft.amount.trim();
-          const amount = amountInput ? Number(amountInput) : undefined;
-          if (amount !== undefined && (!Number.isFinite(amount) || amount < 0)) return;
-          if (await markPlayerSessionLeft(cashOutPlayerSession, amount, cashOutDraft.note)) {
-            setCashOutDraft(null);
-          }
-        }}
-      >
-        <div className="cash-out-head">
-          <div><span>Close player session</span><Dialog.Title className="sr-only">Cash out {cashOutPlayerSession.playerName}</Dialog.Title><h2>{cashOutPlayerSession.playerName}</h2></div>
-          <button className="icon-button" type="button" aria-label="Close cash-out" onClick={() => setCashOutDraft(null)}><X size={18} /></button>
-        </div>
-        <label>Cash-out amount (optional)<input data-dialog-initial-focus type="number" min="0" step="0.01" value={cashOutDraft.amount} onChange={(event) => setCashOutDraft({ ...cashOutDraft, amount: event.target.value })} placeholder="$0.00" /></label>
-        <label>Note<input value={cashOutDraft.note} onChange={(event) => setCashOutDraft({ ...cashOutDraft, note: event.target.value })} placeholder="Optional note" /></label>
-        <div className="cash-out-actions"><button className="ghost-button" type="button" onClick={() => setCashOutDraft(null)}>Cancel</button><button className="primary-button" type="submit">Close player session</button></div>
-      </form>
-    </OperationalDialog>
+    <RecoveryBoundary label="Cash out"><React.Suspense fallback={<p role="status">Opening cash out…</p>}>
+      <CashOutDialog cashOutDraft={cashOutDraft} cashOutPlayerSession={cashOutPlayerSession} setCashOutDraft={setCashOutDraft}
+        cashOutFallbackFocusRef={cashOutFallbackFocusRef} markPlayerSessionLeft={markPlayerSessionLeft} />
+    </React.Suspense></RecoveryBoundary>
   ) : null;
 
   const ledgerSession = tableLedgerSessionId ? state.sessions.find((session) => session.id === tableLedgerSessionId) : undefined;
   const tableLedgerModal = ledgerSession ? (
-    <OperationalDialog backdropClassName="modal-backdrop cash-ledger-backdrop" onClose={() => setTableLedgerSessionId(null)}>
-      <section className="cash-ledger-modal">
-        <div className="cash-ledger-head"><div><span>{state.games.find((game) => game.id === ledgerSession.gameId)?.name ?? 'Table'}</span><Dialog.Title asChild><h2>{ledgerSession.label}<span className="sr-only"> buy-in</span> ledger</h2></Dialog.Title></div><button className="icon-button" aria-label="Close buy-in ledger" onClick={() => setTableLedgerSessionId(null)}><X size={18} /></button></div>
-        <React.Suspense fallback={<div className="cash-ledger-empty" aria-busy="true">Loading ledger...</div>}>
-          <TableBuyInLedger state={state} session={ledgerSession} formatClock={formatClock} />
-        </React.Suspense>
-      </section>
-    </OperationalDialog>
+    <RecoveryBoundary label="Buy-in ledger"><React.Suspense fallback={<p role="status">Opening buy-in ledger…</p>}>
+      <TableLedgerDialog state={state} ledgerSession={ledgerSession} setTableLedgerSessionId={setTableLedgerSessionId} formatClock={formatClock} />
+    </React.Suspense></RecoveryBoundary>
   ) : null;
 
   if (route === 'table') {
@@ -5033,6 +5052,7 @@ function App() {
       );
       return {
         id: playerSession.id,
+        recordingPending: commandSync.pendingPlayerSessionIds?.has(playerSession.id),
         seatNumber: playerSession.seatNumber ?? index + 1,
         name: playerSession.playerName,
         membershipId: playerSession.profileId ?? playerSession.id.slice(0, 8),
@@ -5132,6 +5152,8 @@ function App() {
 
     return withRouteLoadingBoundary(
       <TableView
+        syncStatus={syncStatus}
+        pendingWorkDialog={pendingWorkDialog}
         tableGame={tableGame}
         tableSession={tableSession}
         seatedPlayers={seatedPlayers}
@@ -5143,6 +5165,7 @@ function App() {
         tableActivity={tableActivity}
         tableBuyInRows={tableBuyInRows}
         tableTimePlayers={tableTimePlayers}
+        pendingPlayerSessionIds={commandSync.pendingPlayerSessionIds}
         pokerTablePlayers={pokerTablePlayers}
         tableRevenueEstimate={tableRevenueEstimate}
         tableDealerControl={tableDealerControl}
@@ -5226,6 +5249,8 @@ function App() {
       togglePanel={togglePanel}
       seatInterestAtTable={seatInterestAtTable}
       updateInterest={updateInterest}
+      pendingInterestIds={commandSync.pendingInterestIds}
+      pendingPlayerSessionIds={commandSync.pendingPlayerSessionIds}
       deleteInterest={deleteInterest}
       openTableView={openTableView}
       openSeatPicker={openSeatPicker}

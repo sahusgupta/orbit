@@ -27,8 +27,8 @@ const retiredDoctorStdout = [
 
 function installedFixture() {
   return {
-    expoVersion: '58.0.22', reactNativeVersion: '0.88.1',
-    bundledNativeModules: { 'react-native': '0.88.1', 'expo-camera': '~58.0.14' }
+    expoVersion: '58.1.2', reactNativeVersion: '0.88.2',
+    bundledNativeModules: { 'react-native': '0.88.2', 'expo-camera': '~58.0.14' }
   };
 }
 
@@ -63,7 +63,7 @@ describe('strict Player Expo compatibility checks', () => {
     expect(value.runCheck.mock.calls).toEqual(checkOrder);
   });
 
-  it('does not extend the old React Native mismatch waiver to SDK 58.0.22', async () => {
+  it('does not extend the old React Native mismatch waiver to SDK 58.1.2', async () => {
     const value = fixture();
     Object.assign(value.live, { status: 1, stdout: '', stderr: retiredLiveMismatch });
     await expect(verifyPlayerExpoCompatibility(value)).rejects.toThrow(/live Expo compatibility check failed/);
@@ -72,9 +72,11 @@ describe('strict Player Expo compatibility checks', () => {
 
   it.each([
     ['wrong installed React Native', (v) => { v.installed.reactNativeVersion = '0.88.0'; }],
+    ['previous published React Native', (v) => { v.installed.reactNativeVersion = '0.88.1'; }],
     ['wrong bundled React Native', (v) => { v.installed.bundledNativeModules['react-native'] = '0.88.0'; }],
     ['unreviewed Expo version', (v) => { v.installed.expoVersion = '58.0.23'; }],
     ['previous Expo version', (v) => { v.installed.expoVersion = '58.0.21'; }],
+    ['previous published Expo version', (v) => { v.installed.expoVersion = '58.0.22'; }],
     ['missing installed evidence', (v) => { v.installed = null; }],
     ['missing bundled matrix', (v) => { v.installed.bundledNativeModules = null; }],
     ['array bundled matrix', (v) => { v.installed.bundledNativeModules = []; }],

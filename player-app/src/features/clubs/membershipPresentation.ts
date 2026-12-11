@@ -3,12 +3,12 @@ import { usePlayerTheme, type PlayerScheme } from '../../styles/PlayerThemeProvi
 
 const palettes = {
   dark: {
-    canvas: '#0B0D10', panel: '#14191F', ink: '#F5F2EB', muted: '#B7B4AE',
-    line: '#34363A', accent: '#F0D394', accentSoft: '#302A1E', onAccent: '#181713'
+    canvas: '#000000', panel: '#1C1C1E', ink: '#F5F5F7', muted: '#B8B8BD',
+    line: '#38383A', accent: '#91BDFF', accentSoft: '#172840', onAccent: '#071425'
   },
   light: {
-    canvas: '#F7F5F0', panel: '#FFFEFB', ink: '#252924', muted: '#62665F',
-    line: '#DED8CD', accent: '#76561D', accentSoft: '#F0E6D0', onAccent: '#FFFEFB'
+    canvas: '#F2F2F7', panel: '#FFFFFF', ink: '#1C1C1E', muted: '#636366',
+    line: '#D1D1D6', accent: '#2456A6', accentSoft: '#E1EBFA', onAccent: '#FFFFFF'
   }
 };
 
