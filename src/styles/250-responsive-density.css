@@ -35,8 +35,7 @@
   .orbit-sidebar-brand span,
   .orbit-command-trigger span,
   .orbit-command-trigger kbd,
-  .orbit-sidebar-nav span,
-  .orbit-sidebar-footer { display: none; }
+  .orbit-sidebar-nav span { display: none; }
   .orbit-sidebar-brand { grid-template-columns: 32px 28px; }
   .orbit-command-trigger,
   .orbit-sidebar-nav button { justify-content: center; padding-inline: 0; }

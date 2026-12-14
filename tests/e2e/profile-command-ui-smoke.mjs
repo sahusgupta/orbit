@@ -18,6 +18,7 @@ const launch = async (seed = false) => {
     await expect.poll(() => app.windows().some(value => value.url().startsWith(origin))).toBe(true);
     context = app.context(); page = app.windows().find(value => value.url().startsWith(origin));
   } else { context = await chromium.launchPersistentContext(process.env.ORBIT_PROFILE_SMOKE_PROFILE, { headless: true, viewport: { width: 1440, height: 1000 } }); page = context.pages()[0] || await context.newPage(); }
+  if (runtime === 'electron') await page.setViewportSize({ width: 1040, height: 800 });
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin === api || url.origin === origin || ['data:', 'blob:'].includes(url.protocol)) return route.continue();
@@ -46,6 +47,34 @@ const journalPending = () => page.evaluate(() => new Promise((resolve, reject) =
 }));
 const review = async () => { await page.locator('.orbit-sync-state').getByRole('button', { name: 'Review', exact: true }).click(); await expect(page.getByRole('heading', { name: 'Pending work', exact: true })).toBeVisible(); };
 const closeReview = () => page.locator('.pending-work-dialog').getByRole('button', { name: 'Close', exact: true }).click();
+const reviewCompactLayouts = async () => {
+  if (runtime !== 'electron') return;
+  const reviewButton = () => page.locator('.orbit-sync-state').getByRole('button', { name: 'Review', exact: true });
+  const reachable = async () => {
+    await expect(reviewButton()).toBeVisible(); await expect(reviewButton()).toBeInViewport();
+    const label = page.locator('.orbit-sidebar-footer .orbit-sync-state span');
+    await expect(label).toBeVisible(); await expect(label).toBeInViewport();
+    const labelBox = await label.boundingBox(), railBox = await page.locator('.orbit-sidebar').boundingBox();
+    if (!labelBox || !railBox) throw new Error('Expected visible sync label and navigation rail.');
+    expect(labelBox.x).toBeGreaterThanOrEqual(railBox.x);
+    expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(railBox.x + railBox.width);
+  };
+  for (const width of [901, 1040, 1120, 1121]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => window.innerWidth)).toBe(width);
+    await reachable();
+  }
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
+  await reachable();
+  await review(); await expect(page.locator('.pending-work-dialog')).toContainText('Synthetic Profile 1'); await closeReview();
+  await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.getByRole('button', { name: 'Open navigation', exact: true }).click();
+  await review(); await expect(page.locator('.pending-work-dialog')).toContainText('Synthetic Profile 1'); await closeReview();
+  await page.getByRole('button', { name: 'Close navigation', exact: true }).click();
+  await page.setViewportSize({ width: 1040, height: 800 });
+};
 const pendingOnly = async number => {
   await expect(badge(number)).toBeVisible();
   await expect(card(number).getByRole('button', { name: 'Check in', exact: true })).toBeDisabled();
@@ -85,6 +114,7 @@ try {
   expect(await control()).toMatchObject({ checkInCount: 0, presenceByProfile: { 'profile-1': false } });
   await mkdir(visualDirectory, { recursive: true });
   await page.screenshot({ path: path.join(visualDirectory, `${runtime}-pending-only-directory.png`) });
+  await reviewCompactLayouts();
   await review(); await page.screenshot({ path: path.join(visualDirectory, `${runtime}-pending-profile-review.png`) });
   await close(); await launch(); await pendingOnly(1);
   expect(await journalPending()).toBe(1);
@@ -137,7 +167,7 @@ try {
   expect(blockedHosts).toEqual([]); expect(errors).toEqual([]);
   expect(consoleErrors.filter(value => value.includes('orbit-render-incident'))).toEqual([]);
   console.log(JSON.stringify({ check: 'profile-command-real-ui', runtime, passed: true, retainedSourceBytes: final.sourceBytes, capabilityActivationMs, durableFeedbackMs, healthyConfirmationMs, visualDirectory,
-    coverage: ['actual-Root-journal-API', 'live-type-off-on-without-reload', 'offline-admission-zero-intent', 'POST503-pending-only-marker', 'restart-exact-operation', 'created-updated-long-metadata', 'lost-ACK-restart-no-ledger-duplicate', 'Review-cancel401-restart', 'publication-delay-truth', 'no-snapshot-writes'] }));
+    coverage: ['actual-Root-journal-API', 'live-type-off-on-without-reload', 'offline-admission-zero-intent', 'POST503-pending-only-marker', 'restart-exact-operation', 'created-updated-long-metadata', 'lost-ACK-restart-no-ledger-duplicate', 'Review-cancel401-restart', 'publication-delay-truth', 'no-snapshot-writes', ...(runtime === 'electron' ? ['compact-desktop-and-collapsed-Review-access', 'mobile-drawer-Review-access'] : [])] }));
 } catch (error) {
   console.error('Profile UI fixture:', await control()); console.error('Profile UI runtime:', { runtime, errors, consoleErrors });
   console.error('Profile UI screen:', await page?.locator('body').innerText().then(value => value.slice(0, 3500)).catch(() => 'closed'));
