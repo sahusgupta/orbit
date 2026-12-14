@@ -88,7 +88,8 @@ describe('actual Root cash-out dialog characterization', () => {
       expect(document.querySelector('.cash-out-modal')).toBeNull(); expect(document.body.textContent).toContain('Opening cash out');
       expect(input('[aria-label="Retained floor input"]')).toBe(floor); expect(floor.value).toBe('Retained during chunk load');
       expect(boundary.save).not.toHaveBeenCalled(); expect(boundary.observations).toEqual([]);
-      await act(async () => release()); await vi.waitFor(async () => { await act(async () => undefined); expect(document.querySelector('.cash-out-modal')).not.toBeNull(); });
+      await act(async () => { release(); await import('../components/CashOutDialog'); });
+      await vi.waitFor(async () => { await act(async () => undefined); expect(document.querySelector('.cash-out-modal')).not.toBeNull(); });
       expect(document.activeElement).toBe(input('.cash-out-modal input[type=number]'));
       await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Close cash-out"]')?.click());
       await vi.waitFor(() => expect(document.activeElement).toBe(opener)); expect(input('[aria-label="Retained floor input"]')).toBe(floor); expect(floor.value).toBe('Retained during chunk load');
