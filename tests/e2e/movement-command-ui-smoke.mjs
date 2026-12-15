@@ -25,6 +25,7 @@ const launch = async (seed = false, table = 'synthetic-session') => {
     await expect.poll(() => app.windows().some(value => value.url().startsWith(origin))).toBe(true);
     context = app.context(); page = app.windows().find(value => value.url().startsWith(origin));
   } else { context = await chromium.launchPersistentContext(process.env.ORBIT_RECORDING_SMOKE_PROFILE, { headless: true, viewport: { width: 1500, height: 1100 } }); page = context.pages()[0] || await context.newPage(); }
+  if (runtime === 'electron') await page.setViewportSize({ width: 1024, height: 650 });
   await context.route('**/*', route => { const url = new URL(route.request().url());
     if ([api, origin].includes(url.origin) || ['data:', 'blob:'].includes(url.protocol)) return route.continue();
     blockedHosts.push(url.origin); return route.abort('blockedbyclient'); });

@@ -212,6 +212,10 @@
   min-height: 0;
 }
 
+/* Only opened player details cross the table header; higher-priority dialogs keep their layers. */
+.table-view-shell .table-view-poker-table { z-index: auto; }
+.table-view-shell .poker-seat-card.open { z-index: 46; }
+
 .table-view-shell .table-view-table .poker-table-shell {
   background: transparent;
   height: 100%;

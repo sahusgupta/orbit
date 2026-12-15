@@ -23,6 +23,7 @@ const launch = async (seed = false) => {
     await expect.poll(() => app.windows().some(value => value.url().startsWith(origin))).toBe(true);
     context = app.context(); page = app.windows().find(value => value.url().startsWith(origin));
   } else { context = await chromium.launchPersistentContext(process.env.ORBIT_RECORDING_SMOKE_PROFILE, { headless: true, viewport: { width: 1500, height: 1100 } }); page = context.pages()[0] || await context.newPage(); }
+  if (runtime === 'electron') await page.setViewportSize({ width: 1024, height: 650 });
   await context.route('**/*', route => { const url = new URL(route.request().url());
     if (url.origin === api || url.origin === origin || ['data:', 'blob:'].includes(url.protocol)) return route.continue();
     blockedHosts.push(url.origin); return route.abort('blockedbyclient'); });
@@ -68,7 +69,27 @@ const timeForm = async (number, seat) => { const region = await details(number, 
   if (await show.count()) await show.click(); return region; };
 const buyForm = async (number, seat) => { const region = await details(number, seat), show = region.getByRole('button', { name: `Show buy-in form for ${recordingProfileName(number)}`, exact: true });
   if (await show.count()) await show.click(); return region; };
-const closeDetails = number => playerRegion(number).getByRole('button', { name: 'Close player details', exact: true }).click();
+let checkedDetailsViewports = false;
+const closeDetails = async number => {
+  const button = playerRegion(number).getByRole('button', { name: 'Close player details', exact: true });
+  const reachable = async () => {
+    await button.scrollIntoViewIfNeeded();
+    await expect(button).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => button.evaluate(element => {
+      const box = element.getBoundingClientRect(), hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return hit === element || element.contains(hit);
+    })).toBe(true);
+  };
+  if (runtime === 'electron' && !checkedDetailsViewports) {
+    for (const height of [650, 690, 720, 768]) {
+      await page.setViewportSize({ width: 1024, height }); await reachable();
+    }
+    await page.setViewportSize({ width: 1024, height: 650 }); checkedDetailsViewports = true;
+    console.log(JSON.stringify({ check: 'recording-details-pointer-viewports', passed: true, width: 1024, heights: [650, 690, 720, 768] }));
+  }
+  await reachable(); await button.click(); await expect(playerRegion(number)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Back to floor', exact: true }).click({ trial: true });
+};
 const waitHealthy = async (initial = false) => { await expect.poll(pendingCount, { timeout: 40_000 }).toBe(0);
   await expect(page.locator('.orbit-sync-state')).toContainText('Server saved · player updates delayed', { timeout: initial ? 30_000 : 5000 }); };
 const rawPlayer = (snapshot, number) => snapshot.playerSessions.find(row => row.profileId === `recording-profile-${number}`);

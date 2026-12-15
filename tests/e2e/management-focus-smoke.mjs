@@ -138,6 +138,7 @@ try {
     await expect.poll(() => app.windows().some(page => page.url().startsWith(baseUrl)), { timeout: 30_000 }).toBe(true);
     floor = app.windows().find(page => page.url().startsWith(baseUrl));
   } else floor = await context.newPage();
+  if (app) await floor.setViewportSize({ width: 1024, height: 650 });
   floor.on('pageerror', error => errors.push(error.message));
   await floor.goto(baseUrl);
   await floor.evaluate(({ state, accountKey }) => {
