@@ -26,6 +26,7 @@
     "@vercel/cli-config": {
       "zod": "4.6.7"
     },
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "semver": "7.8.6"
   }
 }
