@@ -17,7 +17,7 @@ export async function runPublicReleaseCacheSmoke() {
   const bundle = fs.readFileSync(path.join(root, 'download-dist', relativeBundle));
   const policy = 'public,max-age=0,must-revalidate';
   const oldEtag = '"ad585906c02a52fcddbe558b46278913"';
-  let state = { version: '0.1.84', status: 200 };
+  let state = { version: '0.1.85', status: 200 };
   let manifestRequests = [];
   let origin;
   let proxyDenied = 0;
@@ -35,7 +35,7 @@ export async function runPublicReleaseCacheSmoke() {
       const record = { version: state.version, status: state.status, conditional: Boolean(request.headers['if-none-match']), cookie: request.headers.cookie === 'orbit-cache-proof=synthetic' };
       manifestRequests.push(record);
       const body = JSON.stringify({ schemaVersion: 1, productName: 'Orbit', version: state.version, publishedLabel: 'Synthetic release '+state.version, installerUrl: installer(state.version) });
-      const etag = state.version === '0.1.75' ? oldEtag : '"owned-0.1.84-different-manifest"';
+      const etag = state.version === '0.1.75' ? oldEtag : '"owned-0.1.85-different-manifest"';
       response.writeHead(state.status === 200 && request.headers['if-none-match'] === etag ? 304 : state.status, {
         'content-type': 'application/json', 'cache-control': policy, etag,
         age: state.version === '0.1.75' ? '1363' : '0', 'x-vercel-cache': 'HIT',
@@ -99,17 +99,17 @@ export async function runPublicReleaseCacheSmoke() {
       return page.evaluate(() => ({ version: document.querySelector('#version').textContent,
         updated: document.querySelector('#updated').textContent, href: document.querySelector('#installer-link').getAttribute('href'), htmlVersion: document.body.dataset.htmlVersion }));
     }
-    state = { version: '0.1.84', status: 200 }; manifestRequests = [];
+    state = { version: '0.1.85', status: 200 }; manifestRequests = [];
     {
       const { context, page } = await fresh(); const observed = await settled(page, () => page.goto(origin, { waitUntil: 'load' }));
-      assert.equal(observed.version, '0.1.84'); assert.equal(observed.href, installer('0.1.84'));
+      assert.equal(observed.version, '0.1.85'); assert.equal(observed.href, installer('0.1.85'));
       assert.equal(manifestRequests.length, 1); assert.equal(manifestRequests[0].cookie, true);
-      report.cases.push({ name: 'fresh84', passed: true, observed, manifestRequests: [...manifestRequests] }); await context.close();
+      report.cases.push({ name: 'fresh85', passed: true, observed, manifestRequests: [...manifestRequests] }); await context.close();
     }
-    state = { version: '0.1.84', status: 503 }; manifestRequests = [];
+    state = { version: '0.1.85', status: 503 }; manifestRequests = [];
     {
       const { context, page } = await fresh(); const observed = await settled(page, () => page.goto(origin, { waitUntil: 'load' }));
-      assert.equal(observed.version, '0.1.84'); assert.equal(observed.href, installer('0.1.84')); assert.equal(observed.updated, 'Release metadata unavailable');
+      assert.equal(observed.version, '0.1.85'); assert.equal(observed.href, installer('0.1.85')); assert.equal(observed.updated, 'Release metadata unavailable');
       assert.equal(manifestRequests.length, 1); report.cases.push({ name: '503Fallback', passed: true, observed, manifestRequests: [...manifestRequests] }); await context.close();
     }
     state = { version: '0.1.75', status: 200, loadBundle: false }; manifestRequests = [];
@@ -125,15 +125,15 @@ export async function runPublicReleaseCacheSmoke() {
       });
       const initial = await readLegacyManifest();
       assert.equal(initial.version, '0.1.75'); assert.equal(manifestRequests.length, 1);
-      state = { version: '0.1.84', status: 200 };
+      state = { version: '0.1.85', status: 200 };
       const staleBeforeUpgrade = await readLegacyManifest();
       assert.equal(staleBeforeUpgrade.version, '0.1.75'); assert.equal(manifestRequests.length, 1);
       const observed = await settled(page, () => page.reload({ waitUntil: 'load' }));
-      assert.equal(observed.htmlVersion, '0.1.84');
-      const row = { name: 'cached75ThenReload84', initial, staleBeforeUpgrade, legacyCacheConfirmed: true, observed, manifestRequests: [...manifestRequests], passed: observed.version === '0.1.84' && observed.href === installer('0.1.84') };
+      assert.equal(observed.htmlVersion, '0.1.85');
+      const row = { name: 'cached75ThenReload85', initial, staleBeforeUpgrade, legacyCacheConfirmed: true, observed, manifestRequests: [...manifestRequests], passed: observed.version === '0.1.85' && observed.href === installer('0.1.85') };
       report.cases.push(row);
-      assert.equal(observed.version, '0.1.84', 'New84 HTML must not be overwritten by the cached75 manifest');
-      assert.equal(observed.href, installer('0.1.84')); assert.equal(manifestRequests.length, 2); await context.close();
+      assert.equal(observed.version, '0.1.85', 'New85 HTML must not be overwritten by the cached75 manifest');
+      assert.equal(observed.href, installer('0.1.85')); assert.equal(manifestRequests.length, 2); await context.close();
     }
     assert.deepEqual(report.pageExternalRequests, []); assert.equal(forwardedExternal, 0);
   } catch (error) {
