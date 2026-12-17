@@ -26,14 +26,14 @@ function fixture() {
     browserEntry: 'dist/exceljs.min.js', browserEntrySha256: 'a'.repeat(64),
     expandedBrowserEntrySha256: 'b'.repeat(64), packageMain: 'electron/main.cjs',
     packagerVersion: '26.15.3', rendererImporter: 'src/lib/profileWorkbookImport.ts',
-    reviewedViteConfigSha256: 'c'.repeat(64), buildToolVersions: { vite: '7.3.7', '@vitejs/plugin-react': '5.2.0' },
+    reviewedViteConfigSha256: 'c'.repeat(64), buildToolVersions: { vite: '7.3.8', '@vitejs/plugin-react': '5.2.0' },
     reviewedNodeVersions: { 'node_modules/exceljs': '3.10.0', 'node_modules/glob': '7.2.3' } };
   const manifest = { main: 'electron/main.cjs', dependencies: {}, devDependencies: { exceljs: '^3.4.0' },
     build: { asar: true, forceCodeSigning: true, files: ['dist/**/*', 'electron/**/*'] } };
   review.reviewedBuildConfigSha256 = sha256(canonicalJson(manifest.build));
   const facts = { manifest, lock: { packages: { '': { devDependencies: { exceljs: '^3.4.0' } },
     'node_modules/exceljs': { version: '3.10.0', dev: true }, 'node_modules/electron-builder': { version: '26.15.3' },
-    'node_modules/vite': { version: '7.3.7' }, 'node_modules/@vitejs/plugin-react': { version: '5.2.0' } } },
+    'node_modules/vite': { version: '7.3.8' }, 'node_modules/@vitejs/plugin-react': { version: '5.2.0' } } },
   installed: { version: '3.10.0', browser: './dist/exceljs.min.js' },
   viteConfigSha256: review.reviewedViteConfigSha256, buildToolVersions: { ...review.buildToolVersions },
   browserEntrySha256: review.browserEntrySha256, expandedBrowserEntrySha256: review.expandedBrowserEntrySha256,
@@ -111,9 +111,9 @@ describe('bundler transform proof', () => {
   });
   it.each([
     ['Vite configuration changed', ({ facts }) => { facts.viteConfigSha256 = 'd'.repeat(64); }],
-    ['installed Vite changed', ({ facts }) => { facts.buildToolVersions.vite = '7.3.8'; }],
+    ['installed Vite changed', ({ facts }) => { facts.buildToolVersions.vite = '7.3.9'; }],
     ['installed React plugin changed', ({ facts }) => { facts.buildToolVersions['@vitejs/plugin-react'] = '5.2.1'; }],
-    ['locked Vite changed', ({ facts }) => { facts.lock.packages['node_modules/vite'].version = '7.3.8'; }],
+    ['locked Vite changed', ({ facts }) => { facts.lock.packages['node_modules/vite'].version = '7.3.9'; }],
     ['locked React plugin changed', ({ facts }) => { facts.lock.packages['node_modules/@vitejs/plugin-react'].version = '5.2.1'; }],
     ['missing tool review', ({ review }) => { delete review.buildToolVersions; }]
   ])('rejects %s', (_label, mutate) => {

@@ -16,7 +16,7 @@
       "reviewedBuildConfigSha256": "79e07b44a185e80969f7cf460a1dafa58b373ca636cb916fd16c7fbe6196dc4e",
       "reviewedViteConfigSha256": "974f5355e98cdff5a2a75df492728c207cf48edd96e5d0325f7cc026525c7ef0",
       "buildToolVersions": {
-        "vite": "7.3.7",
+        "vite": "7.3.8",
         "@vitejs/plugin-react": "5.2.0"
       },
       "review": "docs/agent/reviews/2026-12-11-exceljs-runtime-boundary.md",

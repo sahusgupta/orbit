@@ -163,6 +163,70 @@ describe('management pilot access refresh', () => {
     expect(persistence.validate).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['unavailable', 'Unable to validate pilot access.'],
+    ['timeout', 'The operation was aborted.'],
+    ['401', 'Orbit API returned 401'],
+    ['403', 'Orbit API returned 403']
+  ])('does not start migration after a deferred %s advisory failure', async (_case, error) => {
+    let finish: (value: PilotAccessValidationResult) => void = () => { throw new Error('Validation did not begin.'); };
+    const failure: PilotAccessValidationResult = { ok: false, managed: false, active: false, error };
+    persistence.validate.mockReturnValueOnce(new Promise<PilotAccessValidationResult>((resolve) => { finish = resolve; }))
+      .mockResolvedValue(failure);
+    const state = buildState();
+    await act(async () => root.render(<RefreshHarness state={state} getCurrentState={() => state} canMirrorState={() => true} />));
+    await act(async () => { finish(failure); await flush(); });
+
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
+    expect(persistence.saveBrowserState).not.toHaveBeenCalled();
+    expect(persistence.validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not migrate an explicitly inactive unmanaged license after a deferred advisory result', async () => {
+    let finish: (value: PilotAccessValidationResult) => void = () => { throw new Error('Validation did not begin.'); };
+    const inactive: PilotAccessValidationResult = { ok: true, managed: false, active: false };
+    persistence.validate.mockReturnValueOnce(new Promise<PilotAccessValidationResult>((resolve) => { finish = resolve; }))
+      .mockResolvedValue(inactive);
+    const state = buildState();
+    await act(async () => root.render(<RefreshHarness state={state} getCurrentState={() => state} canMirrorState={() => true} />));
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
+    await act(async () => { finish(inactive); await flush(); });
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
+    expect(persistence.saveBrowserState).not.toHaveBeenCalled();
+    expect(persistence.validate).toHaveBeenCalledTimes(1);
+  });
+
+  it('merges valid renewal metadata with operator edits without submitting a full-state save', async () => {
+    let finishValidation: (value: PilotAccessValidationResult) => void = () => { throw new Error('Validation did not begin.'); };
+    let edit: (value: string) => void = () => { throw new Error('Operator state was not mounted.'); };
+    const initial = buildState();
+    let current = initial;
+    persistence.validate.mockReturnValueOnce(new Promise<PilotAccessValidationResult>((resolve) => { finishValidation = resolve; }));
+    function LiveRefreshHarness() {
+      const [value, setValue] = useState(initial);
+      current = value;
+      edit = (script) => setValue((previous) => ({ ...previous, scriptTemplates: [script] }));
+      useManagementPilotAccessRefresh({ getCurrentState: () => current, setState: setValue, state: value, canMirrorState: () => true });
+      return null;
+    }
+    await act(async () => root.render(<LiveRefreshHarness />));
+    await act(async () => edit('Operator edit before renewal'));
+    await act(async () => {
+      finishValidation({ ok: true, managed: true, active: true, license: {
+        accountKey: 'club-one', licenseId: 'club-one', status: 'active', expiresAt: '2099-12-31T23:59:59.999Z'
+      } });
+      await flush();
+    });
+    expect(persistence.saveBrowserState).toHaveBeenCalledWith(expect.objectContaining({ scriptTemplates: ['Operator edit before renewal'] }));
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
+    await act(async () => edit('Operator edit after renewal'));
+
+    expect(current.scriptTemplates).toEqual(['Operator edit after renewal']);
+    expect(current.settings.pilotAccess).toMatchObject({ serverManaged: true, expiresAt: '2099-12-31T23:59:59.999Z' });
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
+    expect(persistence.validate).toHaveBeenCalledTimes(1);
+  });
+
   it('adopts a matching renewal without mirroring an optimistic command snapshot', async () => {
     const state = buildState();
     persistence.validate.mockResolvedValue({ ok: true, managed: true, active: true, license: {
@@ -174,7 +238,7 @@ describe('management pilot access refresh', () => {
     expect(persistence.saveBrowserState).not.toHaveBeenCalled();
   });
 
-  it('adopts and persists a matching active server-managed renewal', async () => {
+  it('adopts a matching active server-managed renewal into browser metadata without a full-state save', async () => {
     const renderedState = buildState();
     renderedState.settings.pilotAccess = {
       ...access,
@@ -207,9 +271,7 @@ describe('management pilot access refresh', () => {
     expect(persistence.saveBrowserState).toHaveBeenCalledWith(expect.objectContaining({
       settings: expect.objectContaining({ pilotAccess: expectedAccess })
     }));
-    expect(persistence.saveDesktopState).toHaveBeenCalledWith(expect.objectContaining({
-      settings: expect.objectContaining({ pilotAccess: expectedAccess })
-    }));
+    expect(persistence.saveDesktopState).not.toHaveBeenCalled();
   });
 
   it.each([

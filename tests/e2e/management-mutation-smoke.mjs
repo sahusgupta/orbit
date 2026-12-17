@@ -1,7 +1,7 @@
 import { _electron as electron, expect } from '@playwright/test';
 import { readFile, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
-import { accountKey, testKey, testKeyFor, createMutationState } from './fixtures/management-mutation-state.mjs';
+import { accountKey, testKey, testKeyFor, createMutationState, readRecoveryAccount, licenseFailureAccount } from './fixtures/management-mutation-state.mjs';
 
 const api = 'http://127.0.0.1:4185';
 if (process.env.ORBIT_API_URL !== api || process.env.VITE_ENABLE_FIREBASE_SYNC !== 'false' || !process.env.TABLEMANAGER_USER_DATA_DIR?.includes('orbit-mutation-smoke-')) throw new Error('Isolated launcher required.');
@@ -170,6 +170,128 @@ try {
       await closeApp();
       expect(await pendingRecord()).toMatchObject({ mutationId: retained.mutationId, sha256: retained.sha256 });
     }
+    await closeApp();
+  }
+
+  // A successful operator action stays visible when its follow-up canonical
+  // read falls back to a labelled cache. No later action may borrow that cache's
+  // revision; the real protected recovery timer must obtain authority first.
+  {
+    const directory = await mkdtemp(path.join(process.env.TABLEMANAGER_USER_DATA_DIR, 'canonical-read-'));
+    await boot(readRecoveryAccount, directory);
+    await seat();
+    await openTable();
+    const recoveryMenu = floor.locator('.poker-seat-card.open .poker-seat-menu');
+    await snapshot('fail-reads-after-commit');
+    await recoveryMenu.getByRole('button', { name: /add time controls for Synthetic Player/ }).click();
+    await recoveryMenu.getByRole('button', { name: '+30 min', exact: true }).click();
+    await expect(recoveryMenu.getByRole('status')).toContainText('30 minutes added.');
+    await expect(floor.locator('.poker-seat-time')).toContainText(/29:|30:00/);
+    await expect(floor.locator('.orbit-sync-state').first()).toContainText('Recovering room updates');
+    await expect(floor.locator('.orbit-sync-state').getByRole('button', { name: 'Review' }).first()).toBeVisible();
+    const committed = await snapshot();
+    expect(committed.faults.canonicalReads).toBe(true);
+    expect(committed.record.state.playerSessions[0].timePurchasedMinutes).toBe(30);
+    expect(committed.record.state.timeFeeLogs.map(log => log.minutes)).toEqual([30]);
+    expect(committed.saves.filter(item => item.status === 201)).toHaveLength(2);
+    const commitIndex = committed.chronology.findLastIndex(event => event.event === 'mutation-finish' && event.status === 201);
+    expect(committed.chronology.slice(commitIndex + 1).some(event => event.event === 'read-finish' && event.status === 503)).toBe(true);
+    const cache = await floor.evaluate(async venue => {
+      const access = JSON.parse(localStorage.getItem('table-manager-state-v1:' + venue)).settings.pilotAccess;
+      const record = await window.tableManagerDesktop.loadStateForAccount(access);
+      return { source: record?.source, authoritative: record?.authoritative, revision: record?.revision,
+        timePurchasedMinutes: record?.state.playerSessions[0]?.timePurchasedMinutes };
+    }, readRecoveryAccount);
+    expect(cache).toEqual({ source: 'offline-cache', authoritative: false, revision: committed.record.revision, timePurchasedMinutes: 30 });
+    expect(await pendingRecord()).toBeNull();
+
+    await recoveryMenu.getByRole('button', { name: /add time controls for Synthetic Player/ }).click();
+    await recoveryMenu.getByRole('button', { name: '+30 min', exact: true }).click();
+    await expect(recoveryMenu.getByRole('status')).toContainText(/Confirm or resolve pending arrivals and recover current room updates/);
+    await expect(floor.locator('.poker-seat-time')).toContainText(/29:|30:00/);
+    const blocked = await snapshot();
+    expect(blocked.record.revision).toBe(committed.record.revision);
+    expect(blocked.saves).toEqual(committed.saves);
+    expect(blocked.record.state.timeFeeLogs).toEqual(committed.record.state.timeFeeLogs);
+    expect(blocked.record.state.playerLedger).toEqual(committed.record.state.playerLedger);
+    expect(await pendingRecord()).toBeNull();
+    const recoveryStarted = Date.now();
+    await snapshot('resume');
+    await expect(floor.locator('.orbit-sync-state').getByRole('button', { name: 'Review' })).toHaveCount(0, { timeout: 15_000 });
+    const recovered = await snapshot();
+    const resumeIndex = recovered.chronology.findLastIndex(event => event.event === 'fault-resumed');
+    expect(recovered.chronology.slice(resumeIndex + 1).some(event => event.event === 'read-finish' && event.status === 200)).toBe(true);
+    expect(recovered.saves).toEqual(committed.saves);
+    if (!await recoveryMenu.isVisible()) await floor.getByRole('button', { name: 'Open details for Synthetic Player at seat 1' }).click();
+    if (!await recoveryMenu.locator('.time-action-panel').isVisible()) await recoveryMenu.getByRole('button', { name: /add time controls for Synthetic Player/ }).click();
+    await recoveryMenu.getByRole('button', { name: '+30 min', exact: true }).click();
+    await expect(recoveryMenu.getByRole('status')).toContainText('30 minutes added.');
+    await expect(floor.locator('.poker-seat-time')).toContainText(/59:|1:00:00/);
+    const next = await snapshot();
+    expect(next.record.revision).toBe(committed.record.revision + 1);
+    expect(next.record.state.playerSessions[0].timePurchasedMinutes).toBe(60);
+    expect(next.record.state.timeFeeLogs.map(log => log.minutes)).toEqual([30, 30]);
+    expect(next.saves.filter(item => item.status === 201)).toHaveLength(3);
+    expect(next.saves.at(-1).expectedRevision).toBe(committed.record.revision);
+    expect(new Set(next.saves.map(item => item.mutationId)).size).toBe(3);
+    expect(await pendingRecord()).toBeNull();
+    console.log('Canonical-read recovery proof:', { committedRevision: committed.record.revision, cacheSource: cache.source,
+      blockedAdditionalWrites: blocked.saves.length - committed.saves.length, recoveredRevision: next.record.revision,
+      successfulSaves: next.saves.filter(item => item.status === 201).length, timeAccountingEffects: next.record.state.timeFeeLogs.length,
+      recoveryElapsedMs: Date.now() - recoveryStarted });
+    await closeApp();
+  }
+
+  // Keep advisory failure separate from the unavailable recovery case: healthy,
+  // disabled command mode permits mirroring, so it cannot mask an unsolicited
+  // migration save caused by a deferred, failed license/status response.
+  {
+    const directory = await mkdtemp(path.join(process.env.TABLEMANAGER_USER_DATA_DIR, 'license-failure-'));
+    await boot(licenseFailureAccount, directory);
+    await seat();
+    await snapshot('defer-license-status');
+    await floor.reload();
+    await openTable();
+    await expect(floor.locator('.orbit-sync-state').getByRole('button', { name: 'Review' })).toHaveCount(0);
+    await expect.poll(async () => (await snapshot()).faults.pendingLicenseResponses).toBeGreaterThan(0);
+    const licenseMenu = floor.locator('.poker-seat-card.open .poker-seat-menu');
+    await licenseMenu.getByRole('button', { name: /add time controls for Synthetic Player/ }).click();
+    await licenseMenu.getByRole('button', { name: '+30 min', exact: true }).click();
+    await expect(licenseMenu.getByRole('status')).toContainText('30 minutes added.');
+    await expect(floor.locator('.orbit-sync-state').getByRole('button', { name: 'Review' })).toHaveCount(0);
+    const healthy = await snapshot();
+    expect(healthy.saves.filter(item => item.status === 201)).toHaveLength(2);
+    expect(healthy.record.state.timeFeeLogs.map(log => log.minutes)).toEqual([30]);
+    expect(healthy.chronology.some(event => event.event === 'license-aborted')).toBe(false);
+    const released = await snapshot('release-license-status-503');
+    expect(released.faults.releasedLicenseFailures).toBeGreaterThan(0);
+    expect(released.faults.pendingLicenseResponses).toBe(0);
+    await expect.poll(async () => (await snapshot()).chronology.some(event => event.event === 'license-finish' && event.status === 503)).toBe(true);
+    const failure = await snapshot();
+    const deferredIndex = failure.chronology.findIndex(event => event.event === 'license-deferred');
+    const actionIndex = failure.chronology.findLastIndex(event => event.event === 'mutation-finish' && event.status === 201);
+    const failureIndex = failure.chronology.findLastIndex(event => event.event === 'license-finish' && event.status === 503);
+    expect(deferredIndex).toBeGreaterThanOrEqual(0);
+    expect(actionIndex).toBeGreaterThan(deferredIndex);
+    expect(failureIndex).toBeGreaterThan(actionIndex);
+    // Observe the asynchronous advisory completion without treating one early
+    // equal snapshot as proof that a background save never happened.
+    const quietUntil = Date.now() + 2_000;
+    let observations = 0;
+    do {
+      const observed = await snapshot();
+      expect(observed.saves).toEqual(healthy.saves);
+      expect(observed.record.revision).toBe(healthy.record.revision);
+      expect(observed.record.state.timeFeeLogs).toEqual(healthy.record.state.timeFeeLogs);
+      expect(observed.record.state.playerLedger).toEqual(healthy.record.state.playerLedger);
+      expect(await pendingRecord()).toBeNull();
+      observations += 1;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < quietUntil);
+    await expect(floor.locator('.poker-seat-time')).toContainText(/29:|30:00/);
+    console.log('Deferred license failure proof:', { committedRevision: healthy.record.revision,
+      successfulSaves: healthy.saves.filter(item => item.status === 201).length, releasedFailures: released.faults.releasedLicenseFailures,
+      quietObservations: observations, unsolicitedWrites: 0, timeAccountingEffects: healthy.record.state.timeFeeLogs.length });
     await closeApp();
   }
   const log = await readFile(path.join(process.env.TABLEMANAGER_USER_DATA_DIR, 'orbit-api.log'), 'utf8');

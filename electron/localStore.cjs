@@ -169,6 +169,41 @@ function createLocalStore(dependencies) {
     return { ok: true, path: getDataPath(), engine: 'file-cache', accountKey };
   }
 
+  function refreshCachedPilotAccess(requestAccess, expectedAccessHash, license) {
+    const accountKey = getAccountKeyFromAccess(requestAccess);
+    const licenseId = sanitizeAccountKey(requestAccess?.licenseId);
+    if (!accountKey || !licenseId || !requestAccess?.authorizationCode || !/^[a-f0-9]{64}$/.test(expectedAccessHash || '')
+      || !isRecord(license) || license.status !== 'active'
+      || sanitizeAccountKey(license.accountKey || license.licenseId) !== accountKey
+      || sanitizeAccountKey(license.licenseId) !== licenseId
+      || typeof license.expiresAt !== 'string' || !(Date.parse(license.expiresAt) > now().getTime())) return false;
+    const database = getDatabase();
+    const record = database.accounts[accountKey];
+    // A retained operation owns its exact source bytes and hash until ACK.
+    // Renewal is advisory metadata and must never rewrite that journal entry.
+    if (!record || record.pendingSave) return false;
+    const state = parseState(record.stateJson);
+    const currentAccess = state?.settings?.pilotAccess;
+    if (!isRecord(currentAccess) || currentAccess.authorized !== true
+      || getAccountKeyFromAccess(currentAccess) !== accountKey
+      || sanitizeAccountKey(currentAccess.licenseId) !== licenseId
+      || String(currentAccess.authorizationCode || '').trim() !== requestAccess.authorizationCode
+      || typeof currentAccess.expiresAt !== 'string' || !Number.isFinite(Date.parse(currentAccess.expiresAt))
+      || crypto.createHash('sha256').update(JSON.stringify(currentAccess)).digest('hex') !== expectedAccessHash) return false;
+    const nextAccess = {
+      ...currentAccess, expiresAt: license.expiresAt,
+      issuedTo: typeof license.issuedTo === 'string' && license.issuedTo ? license.issuedTo : currentAccess.issuedTo,
+      licenseId: license.licenseId, serverManaged: true
+    };
+    if (JSON.stringify(nextAccess) === JSON.stringify(currentAccess)) return false;
+    const nextState = { ...state, settings: { ...state.settings, pilotAccess: nextAccess } };
+    // Patch the latest cached state, preserving revision, savedAt, selection and
+    // every business field. Publish the in-memory replacement only after rename.
+    persistCache({ ...database, accounts: { ...database.accounts,
+      [accountKey]: { ...record, stateJson: encodeState(JSON.stringify(nextState)) } } });
+    return true;
+  }
+
   function readPendingState(accountKey) {
     const database = getDatabase();
     const key = sanitizeAccountKey(accountKey || database.lastOpenedAccountKey);
@@ -412,6 +447,7 @@ function createLocalStore(dependencies) {
     hasPendingState,
     readLegacyLocalDatabase,
     readLocalDatabase,
+    refreshCachedPilotAccess,
     sendReportEmail,
     storeAnalyticalReport,
     validateReportPayload,

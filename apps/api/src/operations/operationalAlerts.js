@@ -47,12 +47,28 @@ async function sendOperationalAlert(event, severity, details = {}, options = {})
     return { delivered: false, reason: 'not-configured', alert };
   }
 
+  const delivery = deliverOperationalAlert(alert, destination, options);
+  // Callers deliberately do not await notifications. Keep this exact delivery
+  // alive after the HTTP response on hosted runtimes, as for outbox drains.
+  if (typeof options.waitUntil === 'function' || process.env.VERCEL) {
+    try {
+      const waitUntil = options.waitUntil || require('@vercel/functions').waitUntil;
+      waitUntil(delivery);
+    } catch (error) {
+      console.error(`[orbit-alert-continuation] ${protectedIdentifier(error instanceof Error ? error.message : 'failed')}`);
+    }
+  }
+  return delivery;
+}
+
+async function deliverOperationalAlert(alert, destination, options) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 3_000);
   try {
     const response = await (options.fetchImpl || fetch)(destination, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      redirect: 'error',
       body: JSON.stringify(alert),
       signal: controller.signal
     });

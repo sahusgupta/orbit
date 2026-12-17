@@ -21,7 +21,7 @@
     },
     "development": {
       "distribution": "internal",
-      "node": "22.16.0",
+      "node": "22.24.0",
       "env": {
         "ORBIT_APP_ENV": "development",
         "EXPO_PUBLIC_ORBIT_API_URL": "http://127.0.0.1:4629",
@@ -39,7 +39,7 @@
     },
     "preview": {
       "distribution": "internal",
-      "node": "22.16.0",
+      "node": "22.24.0",
       "env": {
         "ORBIT_APP_ENV": "preview",
         "EXPO_PUBLIC_ORBIT_API_URL": "https://orbitapp-one.vercel.app",
@@ -58,7 +58,7 @@
     "production": {
       "autoIncrement": true,
       "distribution": "store",
-      "node": "22.16.0",
+      "node": "22.24.0",
       "ios": {
         "image": "macos-tahoe-26.6-xcode-27.0",
         "simulator": false

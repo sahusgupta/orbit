@@ -15,7 +15,11 @@ for (const venue of mutationSmokeAccounts) {
   await database.saveState(state, { expectedRevision: 0, mutationId: 'smoke-seed' });
 }
 const saves = [];
-const controls = new Map(mutationSmokeAccounts.map(venue => [venue, { nextFailure: 0, conflictNext: false, holdChunks: false }]));
+const controls = new Map(mutationSmokeAccounts.map(venue => [venue, {
+  nextFailure: 0, conflictNext: false, holdChunks: false,
+  failReadsAfterCommit: false, failCanonicalReads: false, holdLicenseStatus: false,
+  heldLicenseResponses: new Set(), nextLicenseRequest: 0, releasedLicenseFailures: 0
+}]));
 const chronology = new Map(mutationSmokeAccounts.map(venue => [venue, []]));
 const chronologyStarted = Date.now();
 const observe = (venue, event) => {
@@ -25,6 +29,7 @@ const observe = (venue, event) => {
 const server = createServer(async (request, response) => {
   const venue = mutationSmokeAccounts.find(value => request.headers['x-orbit-api-key'] === testKeyFor(value));
   const control = controls.get(venue);
+  const pathname = new URL(request.url || '/', 'http://127.0.0.1:4185').pathname;
   const readKind = request.method !== 'GET' ? null : request.url === '/state/capabilities' ? 'capabilities'
     : request.url === '/state/latest' ? 'latest-state'
     : /^\/state\/checkpoint\/[^/]+\/\d+\/chunks\/\d+$/.test(request.url || '') ? 'checkpoint-chunk'
@@ -38,11 +43,49 @@ const server = createServer(async (request, response) => {
     if (!control) { response.writeHead(401).end(); return; }
     if (request.url === '/__smoke/conflict') control.conflictNext = true;
     if (request.url === '/__smoke/hold-chunks') control.holdChunks = true;
-    if (request.url === '/__smoke/resume') { control.holdChunks = false; control.nextFailure = 0; }
+    if (request.url === '/__smoke/resume') {
+      control.holdChunks = false; control.nextFailure = 0; control.failCanonicalReads = false;
+      observe(venue, { event: 'fault-resumed' });
+    }
+    if (request.url === '/__smoke/fail-reads-after-commit') control.failReadsAfterCommit = true;
+    if (request.url === '/__smoke/defer-license-status') control.holdLicenseStatus = true;
+    if (request.url === '/__smoke/release-license-status-503') {
+      control.holdLicenseStatus = false;
+      for (const held of [...control.heldLicenseResponses]) {
+        control.heldLicenseResponses.delete(held);
+        if (!held.response.destroyed && !held.response.writableEnded) {
+          control.releasedLicenseFailures += 1;
+          held.response.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({
+            ok: false, managed: false, active: false, error: 'Synthetic deferred advisory failure'
+          }));
+        }
+      }
+    }
     if (request.url?.startsWith('/__smoke/fail/')) control.nextFailure = Number(request.url.split('/').at(-1));
     const record = await database.loadState(venue);
     response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify({ saves: saves.filter(item => item.accountKey === venue), record, chronology: chronology.get(venue) }));
+    response.end(JSON.stringify({ saves: saves.filter(item => item.accountKey === venue), record, chronology: chronology.get(venue),
+      faults: { canonicalReads: control.failCanonicalReads, pendingLicenseResponses: control.heldLicenseResponses.size,
+        releasedLicenseFailures: control.releasedLicenseFailures } }));
+    return;
+  }
+  const canonicalRead = request.method === 'GET' && (pathname === '/state/latest' || pathname === `/state/${venue}`
+    || pathname.startsWith(`/state/checkpoint/${venue}/`) || pathname === `/state/checkpoint/${venue}`);
+  if (control?.failCanonicalReads && canonicalRead) {
+    response.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: false, error: 'Synthetic post-commit canonical read failure' }));
+    return;
+  }
+  if (control?.holdLicenseStatus && request.method === 'GET' && pathname === '/license/status') {
+    if (control.heldLicenseResponses.size >= 4) throw new Error('Synthetic advisory request bound exceeded.');
+    const requestId = ++control.nextLicenseRequest;
+    const held = { response };
+    control.heldLicenseResponses.add(held);
+    observe(venue, { event: 'license-deferred', requestId });
+    response.once('finish', () => observe(venue, { event: 'license-finish', requestId, status: response.statusCode }));
+    response.once('close', () => {
+      control.heldLicenseResponses.delete(held);
+      if (!response.writableFinished) observe(venue, { event: 'license-aborted', requestId });
+    });
     return;
   }
   if (control?.holdChunks && request.method === 'POST' && /\/state\/checkpoints\/[a-f0-9]{64}\/chunks\/[2-9][0-9]*$/.test(request.url || '')) {
@@ -72,6 +115,11 @@ const server = createServer(async (request, response) => {
     }
     response.on('finish', () => {
       saves.push({ ...resultDetails(), status: response.statusCode });
+      if (response.statusCode === 201 && control.failReadsAfterCommit) {
+        control.failReadsAfterCommit = false;
+        control.failCanonicalReads = true;
+        observe(venue, { event: 'canonical-read-failure-enabled', afterExpectedRevision: resultDetails().expectedRevision });
+      }
     });
   }
   app(request, response);

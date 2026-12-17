@@ -66,6 +66,11 @@ export async function createManagementCommandSession(options: CommandSessionOpti
   let controllerInitialized = false;
   let disposed = false;
   let snapshotInFlight = false;
+  let snapshotRecoveryRequired = false;
+  let snapshotEpoch: symbol | undefined;
+  let snapshotRecovery: { epoch: symbol; promise: Promise<void> } | undefined;
+  let checkpointGeneration = 0;
+  const snapshotBlocked = () => snapshotInFlight || snapshotRecoveryRequired || options.snapshotPending();
   let initializing = false;
   let commandSupport: 'enabled' | 'disabled' | 'unknown' = 'unknown';
   let profileCapability: 'enabled' | 'disabled' | 'unknown' = 'unknown';
@@ -185,6 +190,8 @@ export async function createManagementCommandSession(options: CommandSessionOpti
   const loadCheckpoint = async (authoritativeOnly = false) => {
     requireLive();
     if (options.snapshotPending() || getManagementDurablePendingAdmission(accountKey).pending) throw new ManagementCommandError('COMMAND_SNAPSHOT_PENDING', 'The retained room save must finish before command recovery.');
+    const readGeneration = checkpointGeneration;
+    const source = options.getState();
     let record: PersistedStateRecord | null | undefined;
     if (desktop) record = await loadDesktopManagementStateForAccount(options.getState().settings.pilotAccess!);
     else {
@@ -195,10 +202,14 @@ export async function createManagementCommandSession(options: CommandSessionOpti
       if (downloaded && parsed) record = { schemaVersion: 5, savedAt: '', state: parsed, accountKey, revision: downloaded.revision, authoritative: true };
     }
     requireLive();
+    if (readGeneration !== checkpointGeneration || source !== options.getState() || options.snapshotPending()) {
+      throw new ManagementCommandError('COMMAND_CHECKPOINT_SUPERSEDED', 'Room state changed during recovery. Retain the current state and recover again.');
+    }
     if (!record?.state || record.accountKey !== accountKey || record.pending || !Number.isSafeInteger(record.revision) || Number(record.revision) < 1) {
       throw new Error('A verified room checkpoint is required. Existing pending work remains protected.');
     }
     if (authoritativeOnly && record.authoritative !== true) throw new ManagementCommandError('COMMAND_RECORDING_CONTEXT', 'Reconnect to recover raw server recording observations before accepting a financial update.');
+    if (Number(record.revision) < revision) throw new ManagementCommandError('COMMAND_CHECKPOINT_INVALID', 'Recovery cannot accept an outdated checkpoint.');
     const next = adoptCanonicalManagementState(options.getState(), record.state);
     recordingBasis = undefined;
     movementBasis = undefined;
@@ -207,7 +218,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
       try { movementBasis = createMovementCanonicalBasis(record.state); } catch { /* No normalized cache can establish raw movement observations. */ }
     }
     recordingBasisRevision = Number(record.revision);
-    canonical = next; revision = Number(record.revision);
+    canonical = next; revision = Number(record.revision); checkpointGeneration += 1;
     options.onState(next);
     return { revision };
   };
@@ -221,7 +232,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
     return readBoundedJsonResponse(response, 400_000);
   };
   const recordingOutcomes = createRecordingOutcomeObserver({ isLive: live, revision: () => revision,
-    snapshotPending: () => snapshotInFlight || options.snapshotPending(), getOperation: journal.get,
+    snapshotPending: snapshotBlocked, getOperation: journal.get,
     onConfirmed: options.onRecordingConfirmed });
   const record = async <TBasis>(type: CanonicalCommandType, entityKey: string, getBasis: () => TBasis | undefined,
     build: (basis: TBasis, id: string) => CanonicalCommand, requestedId?: string): Promise<RecordingCommandResult> => {
@@ -230,7 +241,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
     if (recordingAdmissions.size >= maximumPendingCommands) throw new ManagementCommandError('COMMAND_QUEUE_CAPACITY', 'Finish current recording admissions before accepting another update.');
     recordingAdmissions.add(entityKey);
     try {
-    if (snapshotInFlight || options.snapshotPending() || view.mode !== 'active' || !controller) throw new ManagementCommandError('COMMAND_NOT_READY', 'Recover current room updates before accepting this recording.');
+    if (snapshotBlocked() || view.mode !== 'active' || !controller) throw new ManagementCommandError('COMMAND_NOT_READY', 'Recover current room updates before accepting this recording.');
     const observedBasis = getBasis();
     if (!observedBasis) {
       if (!commandTypeEnabled(await readCapabilities(), type)) throw new ManagementCommandError('COMMAND_ONLINE_REQUIRED', 'This recording requires current online support. No update was accepted.');
@@ -250,13 +261,46 @@ export async function createManagementCommandSession(options: CommandSessionOpti
     finally { finish(); }
     } finally { recordingAdmissions.delete(entityKey); }
   };
+  const recoverSnapshot = () => {
+    const epoch = snapshotEpoch;
+    if (!epoch) return Promise.resolve();
+    if (snapshotRecovery?.epoch === epoch) return snapshotRecovery.promise;
+    const recovery = (async () => {
+      // A labelled cache can bootstrap retained offline commands, but it cannot
+      // confirm a just-finished room save or roll its visible state backwards.
+      await loadCheckpoint(true);
+      if (!live() || snapshotEpoch !== epoch) return;
+      snapshotInFlight = false;
+      if (controller) {
+        await controller.acceptCheckpoint(revision);
+        if (!live() || snapshotEpoch !== epoch) return;
+        await controller.resumeAfterSignIn();
+      }
+      if (!live() || snapshotEpoch !== epoch) return;
+      snapshotRecoveryRequired = false;
+      snapshotEpoch = undefined;
+      publish({ mode: controller ? 'active' : 'disabled', error: undefined });
+    })();
+    const tracked = { epoch, promise: recovery };
+    snapshotRecovery = tracked;
+    void recovery.finally(() => { if (snapshotRecovery === tracked) snapshotRecovery = undefined; }).catch(() => undefined);
+    return recovery;
+  };
   const initialize = async () => {
     if (initializing || disposed) return;
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
     initializing = true;
+    let recoveringSnapshot = false;
+    let recoveringEpoch: symbol | undefined;
     try {
       requireLive();
-      if (snapshotInFlight || options.snapshotPending()) {
+      if (options.snapshotPending() || (snapshotInFlight && !snapshotRecoveryRequired)) {
+        retryTimer = setTimeout(() => { void initialize(); }, 5000); return;
+      }
+      if (snapshotRecoveryRequired) {
+        recoveringSnapshot = true;
+        recoveringEpoch = snapshotEpoch;
+        await recoverSnapshot();
         retryTimer = setTimeout(() => { void initialize(); }, 5000); return;
       }
       let cap: unknown;
@@ -329,7 +373,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
       retryTimer = setTimeout(() => { void initialize(); }, 5000);
     } catch (error) {
       if (live()) {
-        publish({ mode: 'unavailable', error: error instanceof Error ? error.message : 'Pending work is retained until room recovery completes.' });
+        if (!recoveringSnapshot || (snapshotEpoch === recoveringEpoch && snapshotRecoveryRequired)) publish({ mode: 'unavailable', error: error instanceof Error ? error.message : 'Pending work is retained until room recovery completes.' });
         retryTimer = setTimeout(() => { void initialize(); }, 5000);
       }
     } finally { initializing = false; }
@@ -341,36 +385,46 @@ export async function createManagementCommandSession(options: CommandSessionOpti
     getSnapshotContext() {
       requireLive();
       if (view.mode === 'disabled') {
-        if (snapshotInFlight || options.snapshotPending()) throw new Error('The previous room save must finish before accepting another change.');
-        snapshotInFlight = true;
+        if (snapshotBlocked()) throw new Error('The previous room save must finish before accepting another change.');
+        snapshotInFlight = true; snapshotEpoch = Symbol('room-snapshot'); checkpointGeneration += 1;
         return { expectedRevision: revision };
       }
       const admission = controller?.getSnapshotAdmission();
-      if (!live() || view.mode !== 'active' || snapshotInFlight || !admission?.ready || admission.pending) {
+      if (!live() || view.mode !== 'active' || snapshotBlocked() || !admission?.ready || admission.pending) {
         throw new Error('Confirm or resolve pending arrivals and recover current room updates before accepting this action.');
       }
-      snapshotInFlight = true; controller?.pause('snapshot'); publish({ mode: 'loading' });
+      snapshotInFlight = true; snapshotEpoch = Symbol('room-snapshot'); checkpointGeneration += 1; controller?.pause('snapshot'); publish({ mode: 'loading' });
       return { expectedRevision: admission.revision };
     },
     async snapshotFinished(pending: boolean) {
       if (!snapshotInFlight || !live() || pending) return;
+      const epoch = snapshotEpoch;
+      snapshotRecoveryRequired = true;
       try {
-        await loadCheckpoint(); snapshotInFlight = false;
-        if (controller) { await controller.acceptCheckpoint(revision); await controller.resumeAfterSignIn(); publish({ mode: 'active' }); }
-        else publish({ mode: 'disabled' });
+        await recoverSnapshot();
       }
-      catch (error) { publish({ mode: 'unavailable', error: error instanceof Error ? error.message : 'Room recovery is delayed.' }); }
+      catch (error) {
+        if (live() && snapshotEpoch === epoch && snapshotRecoveryRequired) publish({ mode: 'unavailable', error: error instanceof Error ? error.message : 'Room recovery is delayed.' });
+      }
     },
     async acceptCheckpoint(state: AppState, checkpointRevision?: number) {
       requireLive();
       if (!Number.isSafeInteger(checkpointRevision) || Number(checkpointRevision) < revision) {
         throw new ManagementCommandError('COMMAND_CHECKPOINT_INVALID', 'Recovery cannot accept an outdated or unverified checkpoint.');
       }
-      canonical = state; revision = Number(checkpointRevision); snapshotInFlight = false;
+      canonical = state; revision = Number(checkpointRevision); checkpointGeneration += 1;
+      const acceptedGeneration = checkpointGeneration;
+      snapshotInFlight = false; snapshotRecoveryRequired = false; snapshotEpoch = undefined;
       // The sync hook supplies normalized renderer state. Neither raw financial
       // nor movement observations survive that boundary; reload and review them.
       recordingBasis = undefined; movementBasis = undefined; recordingBasisRevision = revision;
-      if (controller) { await controller.acceptCheckpoint(revision); await controller.resumeAfterSignIn(); publish({ mode: 'active' }); }
+      if (controller) {
+        await controller.acceptCheckpoint(revision);
+        if (!live() || checkpointGeneration !== acceptedGeneration || snapshotEpoch !== undefined) return;
+        await controller.resumeAfterSignIn();
+        if (!live() || checkpointGeneration !== acceptedGeneration || snapshotEpoch !== undefined) return;
+        publish({ mode: 'active' });
+      }
       else if (commandSupport === 'disabled' && !knownCommandHistory) publish({ mode: 'disabled' });
     },
     async enqueueArrival(interestId: string) {
@@ -378,7 +432,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
       if (commandSupport === 'disabled' || (commandSupport !== 'enabled' && !knownCommandHistory)) {
         throw new Error('Compatible command support must be confirmed before accepting another arrival. Existing work is retained.');
       }
-      if (snapshotInFlight || options.snapshotPending() || view.mode !== 'active' || !controller) throw new Error('Recover current pending work before accepting another arrival.');
+      if (snapshotBlocked() || view.mode !== 'active' || !controller) throw new Error('Recover current pending work before accepting another arrival.');
       const interest = options.getState().interests.find((row) => row.id === interestId);
       if (!interest || (interest.status !== 'Interested' && interest.status !== 'Confirmed Coming')) throw new Error('Only an interested or confirmed player can be marked arrived.');
       const started = Date.now();
@@ -395,7 +449,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
             if (!live() || controller !== foreground || Date.now() - started > 10_000) return;
             const receipt = await foreground.journal.get(accepted.operationId);
             const admission = foreground.getSnapshotAdmission();
-            if (live() && controller === foreground && Date.now() - started <= 10_000 && !snapshotInFlight
+            if (live() && controller === foreground && Date.now() - started <= 10_000 && !snapshotBlocked()
               && admission.ready && !admission.pending && receipt?.state === 'applied'
               && receipt.acknowledgement?.status === 'committed' && !receipt.acknowledgement.noop) {
               await options.onArrivalConfirmed?.(interestId);
@@ -407,7 +461,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
     },
     async checkInProfile(profileId: string) {
       requireLive();
-      if (snapshotInFlight || options.snapshotPending() || view.mode !== 'active' || !controller) throw new Error('Recover current room updates before checking in this profile.');
+      if (snapshotBlocked() || view.mode !== 'active' || !controller) throw new Error('Recover current room updates before checking in this profile.');
       const started = Date.now();
       const foregroundStarted = performance.now();
       await controller.catchUp(); requireLive();
@@ -417,7 +471,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
         requireLive(); diagnostics?.local(started, true);
         const admission = controller.getSnapshotAdmission();
         return { ...accepted, preferredGameId: intent.preferredGameId,
-          foreground: accepted.confirmed && !accepted.noop && admission.ready && !admission.pending && !snapshotInFlight
+          foreground: accepted.confirmed && !accepted.noop && admission.ready && !admission.pending && !snapshotBlocked()
             && performance.now() - foregroundStarted <= 10_000 };
       } catch (error) { if (live()) diagnostics?.local(started, false, error); throw error; }
     },
@@ -443,7 +497,7 @@ export async function createManagementCommandSession(options: CommandSessionOpti
     canConfirmStartupState() {
       const admission = controller?.getSnapshotAdmission();
       return live() && view.status?.ready === true && admission?.ready === true && admission.revision > 0
-        && !admission.pending && !snapshotInFlight && !options.snapshotPending()
+        && !admission.pending && !snapshotBlocked()
         && !getManagementDurablePendingAdmission(accountKey).pending;
     },
     requestProfileCheckIn: (profileId: string, actions: ProfileCheckInActions): Promise<boolean> => runProfileCheckInAction(session, profileId, actions),

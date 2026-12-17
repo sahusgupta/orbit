@@ -76,7 +76,7 @@ describe('Orbit Player EAS build configuration', () => {
     await expect(accessor.readAsync()).resolves.toBeTruthy();
     for (const profileName of ['development', 'preview', 'production', 'simulator', 'iphone-test']) {
       const profile = await EasJsonUtils.getBuildProfileAsync(accessor, Platform.IOS, profileName);
-      expect(profile).toMatchObject({ node: '22.16.0' });
+      expect(profile).toMatchObject({ node: '22.24.0' });
       expect(profile).not.toHaveProperty('config');
       expect(eas.build[profileName]).not.toHaveProperty('npm');
     }
@@ -93,7 +93,7 @@ describe('Orbit Player EAS build configuration', () => {
     const profile = await EasJsonUtils.getBuildProfileAsync(accessor, Platform.IOS, 'simulator');
     expect(profile).toMatchObject({
       distribution: 'internal', environment: 'production', simulator: true, autoIncrement: false,
-      image: expectedProductionIosImage, node: '22.16.0', env: eas.build.production.env
+      image: expectedProductionIosImage, node: '22.24.0', env: eas.build.production.env
     });
     expect(() => validateProductionEnvironment(profile.env)).not.toThrow();
   });
@@ -103,7 +103,7 @@ describe('Orbit Player EAS build configuration', () => {
     const profile = await EasJsonUtils.getBuildProfileAsync(accessor, Platform.IOS, 'iphone-test');
     expect(profile).toMatchObject({
       distribution: 'internal', environment: 'production', simulator: false, autoIncrement: false,
-      image: expectedProductionIosImage, node: '22.16.0', env: eas.build.production.env
+      image: expectedProductionIosImage, node: '22.24.0', env: eas.build.production.env
     });
     expect(profile.env.EXPO_PUBLIC_APP_CHECK_ENABLED).toBe('true');
     expect(profile).not.toHaveProperty('config');

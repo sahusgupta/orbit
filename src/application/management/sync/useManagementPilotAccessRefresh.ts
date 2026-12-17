@@ -31,9 +31,9 @@ export const useManagementPilotAccessRefresh = ({
     const refresh = async () => {
       // A failed advisory refresh leaves the currently activated signed access unchanged.
       let result = await validatePilotAccess(access).catch(() => null);
-      if (cancelled || !result) return;
+      if (cancelled || !result?.ok) return;
       if (!result.managed) {
-        if (!mirrorAdmission.current()) return;
+        if (result.active !== true || !mirrorAdmission.current()) return;
         // One-time migration: publishing the already activated signed key lets the
         // API register it without asking the venue to load a replacement file.
         const currentState = getCurrentState();
@@ -78,9 +78,8 @@ export const useManagementPilotAccessRefresh = ({
         };
         if (mirrorAdmission.current()) {
           saveBrowserManagementState(next);
-          // An eligible legacy surface may mirror the renewed access; command
-          // projections must never enter the full-state persistence path.
-          saveDesktopManagementState(next)?.catch(() => undefined);
+          // Native validation durably patches only access metadata. A renewal
+          // must not submit a room snapshot outside the normal save lifecycle.
         }
         return next;
       });

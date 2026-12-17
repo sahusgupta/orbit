@@ -6,7 +6,7 @@
   "private": true,
   "packageManager": "npm@10.9.2",
   "engines": {
-    "node": "22.16.0",
+    "node": "22.24.0",
     "npm": "10.9.2"
   },
   "type": "module",
@@ -141,7 +141,7 @@
     "firebase-tools": "15.39.0",
     "jsdom": "^29.1.1",
     "vitest": "4.1.12",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "typescript": "^5.9.2",
     "@vitejs/plugin-react": "^5.0.4"
   },
@@ -221,7 +221,11 @@
       "unzipper": "0.12.5"
     },
     "eas-cli": {
-      "node-forge": "1.4.4"
+      "node-forge": "1.4.4",
+      "ajv": "8.20.0",
+      "yaml": "2.9.1",
+      "diff": "8.0.4",
+      "tar": "7.5.21"
     },
     "google-gax": {
       "@grpc/grpc-js": "1.14.5"
@@ -231,6 +235,13 @@
     "minimatch@^5.0.0": "5.1.9",
     "semver@^5.0.0": "5.7.3",
     "semver@^6.0.0": "6.3.2",
-    "semver@^7.0.0": "7.8.6"
+    "semver@^7.0.0": "7.8.6",
+    "qs@^6.0.0": "6.17.2",
+    "tar@^7.0.0": "7.5.24",
+    "gaxios@^7.0.0": "7.3.1",
+    "re2": "1.27.2",
+    "@google-cloud/pubsub": {
+      "@opentelemetry/core": "2.8.0"
+    }
   }
 }

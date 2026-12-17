@@ -10,6 +10,8 @@ const boundary = vi.hoisted(() => ({
   initialize: vi.fn(), enqueue: vi.fn(), createController: vi.fn(),
   replay: vi.fn(), receipt: vi.fn(),
   submitProfile: vi.fn(), catchUp: vi.fn(),
+  acceptCheckpoint: vi.fn<(revision: number) => Promise<void>>(),
+  resumeAfterSignIn: vi.fn<() => Promise<void>>(),
   admission: { ready: true, pending: false, revision: 2 },
   m1Pending: false,
   controllerOptions: undefined as Parameters<typeof import('./controller').createManagementCommandController>[0] | undefined
@@ -29,6 +31,7 @@ vi.mock('./controller', () => ({ createManagementCommandController: async (optio
       return boundary.submitProfile(input);
     },
     getSnapshotAdmission: () => boundary.admission,
+    acceptCheckpoint: boundary.acceptCheckpoint, resumeAfterSignIn: boundary.resumeAfterSignIn,
     pause: vi.fn(), dispose: vi.fn(), flushLocalWrites: async () => undefined };
 } }));
 
@@ -56,6 +59,9 @@ describe('command session retained-capability startup', () => {
     boundary.replay.mockResolvedValue(undefined); boundary.receipt.mockResolvedValue(undefined);
     boundary.catchUp.mockResolvedValue(undefined);
     boundary.admission = { ready: true, pending: false, revision: 2 };
+    boundary.acceptCheckpoint.mockReset();
+    boundary.acceptCheckpoint.mockImplementation(async (revision) => { boundary.admission.revision = revision; });
+    boundary.resumeAfterSignIn.mockReset(); boundary.resumeAfterSignIn.mockResolvedValue(undefined);
     boundary.m1Pending = false;
     boundary.submitProfile.mockResolvedValue({ queued: true, provisional: false, operationId: 'profile-check-in', confirmed: false, serverCommitted: false, noop: false });
     boundary.capabilities.mockRejectedValue(new Error('Synthetic offline negotiation.'));
@@ -154,7 +160,7 @@ describe('command session retained-capability startup', () => {
     try {
       expect(session.getSnapshotContext()).toEqual({ expectedRevision: 0 });
       await expect(session.beforePreserve()).rejects.toThrow('Complete pending-work recovery');
-      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(), revision: 4, pending: false });
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(), revision: 4, pending: false, authoritative: true });
       await session.snapshotFinished(false);
       expect(session.getView().mode).toBe('disabled');
       expect(session.getSnapshotContext()).toEqual({ expectedRevision: 4 });
@@ -174,6 +180,183 @@ describe('command session retained-capability startup', () => {
       await vi.waitFor(() => expect(boundary.createController).toHaveBeenCalledOnce());
       expect(session.getView().mode).toBe('active');
       expect(session.getSnapshotContext()).toEqual({ expectedRevision: 2 });
+    } finally { session.dispose(); }
+  });
+
+  it('retains the snapshot barrier while pending and releases it only after the next checkpoint read', async () => {
+    boundary.state = { cursor: 0, pendingCount: 0, knownCommandTypes: [] };
+    boundary.capabilities.mockResolvedValue({ ok: true, commands: null });
+    const session = await start();
+    try {
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 1 });
+      const reads = boundary.loadCheckpoint.mock.calls.length;
+      await session.snapshotFinished(true);
+      expect(boundary.loadCheckpoint).toHaveBeenCalledTimes(reads);
+      expect(() => session.getSnapshotContext()).toThrow('previous room save');
+      const committed = { ...state(), scriptTemplates: ['Confirmed room mutation'] };
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: committed,
+        revision: 2, pending: false, authoritative: true });
+      await session.snapshotFinished(false);
+      expect(session.getCanonicalState().scriptTemplates).toEqual(committed.scriptTemplates);
+      expect(session.getView().mode).toBe('disabled');
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 2 });
+    } finally { session.dispose(); }
+  });
+
+  it('does not revert a completed snapshot to the labelled offline cache', async () => {
+    boundary.state = { cursor: 0, pendingCount: 0, knownCommandTypes: [] };
+    boundary.capabilities.mockResolvedValue({ ok: true, commands: null });
+    const session = await start();
+    try {
+      const canonical = session.getCanonicalState();
+      session.getSnapshotContext();
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(),
+        revision: 1, pending: false, authoritative: false, source: 'offline-cache' });
+      await session.snapshotFinished(false);
+      expect(session.getView().mode).toBe('unavailable');
+      expect(session.getCanonicalState()).toBe(canonical);
+      expect(() => session.getSnapshotContext()).toThrow();
+    } finally { session.dispose(); }
+  });
+
+  it('keeps canonical state and CAS monotonic when post-save recovery returns an older revision', async () => {
+    boundary.state = { cursor: 0, pendingCount: 0, knownCommandTypes: [] };
+    boundary.capabilities.mockResolvedValue({ ok: true, commands: null });
+    const session = await start();
+    try {
+      const current = { ...state(), scriptTemplates: ['Canonical revision seven'] };
+      await session.acceptCheckpoint(current, 7);
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 7 });
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(),
+        revision: 6, pending: false, authoritative: true });
+      await session.snapshotFinished(false);
+      expect(session.getView().mode).toBe('unavailable');
+      expect(session.getCanonicalState()).toBe(current);
+      expect(session.getPreservationContext()).toEqual({ expectedRevision: 7 });
+    } finally { session.dispose(); }
+  });
+
+  it('retries protected post-save recovery after a failed read and accepts the next action with current CAS', async () => {
+    boundary.state = { cursor: 0, pendingCount: 0, knownCommandTypes: [] };
+    boundary.capabilities.mockResolvedValue({ ok: true, commands: null });
+    const session = await start();
+    try {
+      session.getSnapshotContext();
+      boundary.loadCheckpoint.mockRejectedValueOnce(new Error('Synthetic transient recovery failure'));
+      await session.snapshotFinished(false);
+      expect(session.getView().mode).toBe('unavailable');
+      expect(() => session.getSnapshotContext()).toThrow();
+      const committed = { ...state(), scriptTemplates: ['Recovered confirmed action'] };
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: committed,
+        revision: 2, pending: false, authoritative: true });
+      await session.initialize();
+      expect(session.getView().mode).toBe('disabled');
+      expect(session.getCanonicalState().scriptTemplates).toEqual(committed.scriptTemplates);
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 2 });
+    } finally { session.dispose(); }
+  });
+
+  it('discards an older recovery read overtaken by a separately verified checkpoint', async () => {
+    boundary.state = { cursor: 0, pendingCount: 0, knownCommandTypes: [] };
+    boundary.capabilities.mockResolvedValue({ ok: true, commands: null });
+    const session = await start();
+    try {
+      session.getSnapshotContext();
+      let finish: ((record: { accountKey: string; state: AppState; revision: number; authoritative: boolean }) => void) | undefined;
+      boundary.loadCheckpoint.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      const pending = session.snapshotFinished(false);
+      const newer = { ...state(), scriptTemplates: ['Newer verified room'] };
+      await session.acceptCheckpoint(newer, 3);
+      if (!finish) throw new Error('Expected the paused recovery read.');
+      finish({ accountKey: 'command-fixture', state: state(), revision: 2, authoritative: true });
+      await pending;
+      expect(session.getCanonicalState()).toBe(newer);
+      expect(session.getView().mode).toBe('disabled');
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 3 });
+    } finally { session.dispose(); }
+  });
+
+  it('uses the scheduled retry after a controller checkpoint failure while keeping new actions blocked', async () => {
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    boundary.state.pendingCount = 0;
+    const session = await start();
+    try {
+      const retry = timer.mock.calls.find((call) => call[1] === 5000)?.[0];
+      if (typeof retry !== 'function') throw new Error('Expected the bounded recovery timer.');
+      session.getSnapshotContext();
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(), revision: 3, authoritative: true });
+      boundary.acceptCheckpoint.mockRejectedValueOnce(new Error('Synthetic journal persistence failure'));
+      await session.snapshotFinished(false);
+      expect(session.getView().mode).toBe('unavailable');
+      expect(() => session.getSnapshotContext()).toThrow();
+      expect(boundary.resumeAfterSignIn).not.toHaveBeenCalled();
+      retry();
+      await vi.waitFor(() => expect(session.getView().mode).toBe('active'));
+      expect(boundary.acceptCheckpoint).toHaveBeenCalledTimes(2);
+      expect(boundary.resumeAfterSignIn).toHaveBeenCalledOnce();
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 3 });
+    } finally { session.dispose(); }
+  });
+
+  it('coalesces concurrent recovery calls for the same snapshot into one authoritative read', async () => {
+    boundary.state = { cursor: 0, pendingCount: 0, knownCommandTypes: [] };
+    boundary.capabilities.mockResolvedValue({ ok: true, commands: null });
+    const session = await start();
+    try {
+      session.getSnapshotContext();
+      let finish: ((record: { accountKey: string; state: AppState; revision: number; authoritative: boolean }) => void) | undefined;
+      boundary.loadCheckpoint.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      const first = session.snapshotFinished(false), second = session.snapshotFinished(false);
+      expect(boundary.loadCheckpoint).toHaveBeenCalledTimes(2);
+      if (!finish) throw new Error('Expected the single paused recovery read.');
+      finish({ accountKey: 'command-fixture', state: state(), revision: 2, authoritative: true });
+      await Promise.all([first, second]);
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 2 });
+    } finally { session.dispose(); }
+  });
+
+  it('does not lend a superseded recovery promise to a newly admitted snapshot', async () => {
+    boundary.state = { cursor: 0, pendingCount: 0, knownCommandTypes: [] };
+    boundary.capabilities.mockResolvedValue({ ok: true, commands: null });
+    const session = await start();
+    try {
+      session.getSnapshotContext();
+      let finishOld: ((record: { accountKey: string; state: AppState; revision: number; authoritative: boolean }) => void) | undefined;
+      boundary.loadCheckpoint.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+      const oldRecovery = session.snapshotFinished(false);
+      await session.acceptCheckpoint(state(), 3);
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 3 });
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(), revision: 4, authoritative: true });
+      await session.snapshotFinished(false);
+      expect(session.getPreservationContext()).toEqual({ expectedRevision: 4 });
+      if (!finishOld) throw new Error('Expected the obsolete paused recovery read.');
+      finishOld({ accountKey: 'command-fixture', state: state(), revision: 2, authoritative: true });
+      await oldRecovery;
+      expect(session.getView().mode).toBe('disabled');
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 4 });
+    } finally { session.dispose(); }
+  });
+
+  it('does not reopen a newer snapshot while an old controller resume finishes', async () => {
+    boundary.state.pendingCount = 0;
+    const session = await start();
+    try {
+      session.getSnapshotContext();
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(), revision: 3, authoritative: true });
+      let resumeOld: (() => void) | undefined;
+      boundary.resumeAfterSignIn.mockImplementationOnce(() => new Promise<void>((resolve) => { resumeOld = resolve; }));
+      const oldRecovery = session.snapshotFinished(false);
+      await vi.waitFor(() => expect(boundary.resumeAfterSignIn).toHaveBeenCalledOnce());
+      await session.acceptCheckpoint(state(), 4);
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 4 });
+      if (!resumeOld) throw new Error('Expected the obsolete paused controller resume.');
+      resumeOld(); await oldRecovery;
+      expect(session.getView().mode).toBe('loading');
+      expect(() => session.getSnapshotContext()).toThrow();
+      boundary.loadCheckpoint.mockResolvedValue({ accountKey: 'command-fixture', state: state(), revision: 5, authoritative: true });
+      await session.snapshotFinished(false);
+      expect(session.getView().mode).toBe('active');
+      expect(session.getSnapshotContext()).toEqual({ expectedRevision: 5 });
     } finally { session.dispose(); }
   });
 

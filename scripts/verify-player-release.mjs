@@ -50,22 +50,22 @@ try {
 
 for (const [name, manifest] of Object.entries({ root: rootPackage, player: playerPackage, api: apiPackage, web: webPackage })) {
   requireMatch(manifest.packageManager === 'npm@10.9.2', `${name} packageManager must pin npm 10.9.2.`);
-  requireMatch(manifest.engines?.node === '22.16.0', `${name} engines.node must pin Node 22.16.0.`);
+  requireMatch(manifest.engines?.node === '22.24.0', `${name} engines.node must pin Node 22.24.0.`);
   requireMatch(manifest.engines?.npm === '10.9.2', `${name} engines.npm must pin npm 10.9.2.`);
   requireMatch(!manifest.dependencies?.table_manager && !manifest.devDependencies?.table_manager, `${name} manifest must not create a circular local table_manager dependency.`);
 }
 for (const lockPath of ['package-lock.json', 'apps/api/package-lock.json', 'player-app/package-lock.json', 'player-web/package-lock.json']) {
   requireMatch(!read(lockPath).includes('node_modules/table_manager'), `${lockPath} must not contain a circular local table_manager package.`);
 }
-requireMatch(read('.nvmrc').trim() === '22.16.0', '.nvmrc must pin Node 22.16.0.');
-requireMatch(read('.node-version').trim() === '22.16.0', '.node-version must pin Node 22.16.0.');
+requireMatch(read('.nvmrc').trim() === '22.24.0', '.nvmrc must pin Node 22.24.0.');
+requireMatch(read('.node-version').trim() === '22.24.0', '.node-version must pin Node 22.24.0.');
 
 requireMatch(eas.cli?.version === '23.2.0', 'EAS CLI must be pinned exactly.');
 requireMatch(eas.cli?.requireCommit === true, 'EAS builds must require a committed source state.');
 requireMatch(eas.cli?.appVersionSource === 'remote', 'EAS build numbers must use the reviewed remote source.');
 for (const profileName of ['development', 'preview', 'production']) {
   const profile = eas.build?.[profileName];
-  requireMatch(profile?.node === '22.16.0', `${profileName} EAS profile must pin Node 22.16.0.`);
+  requireMatch(profile?.node === '22.24.0', `${profileName} EAS profile must pin Node 22.24.0.`);
   requireMatch(!Object.hasOwn(profile || {}, 'npm'), `${profileName} EAS profile must not use the unsupported npm field.`);
   for (const flag of v1DisabledFeatureVariables) {
     requireMatch(profile?.env?.[flag] === 'false', `${profileName} EAS profile must explicitly disable ${flag}.`);

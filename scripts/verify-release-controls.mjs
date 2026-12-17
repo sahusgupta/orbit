@@ -66,9 +66,9 @@ requireMatch(!packageJson.scripts['dist:win:publish'], 'The legacy direct-publis
 requireMatch(/sourcemap:\s*false/.test(vite), 'Desktop renderer source maps must be explicitly disabled.');
 requireMatch(dependencyAudit.includes("{ name: 'web', prefix: 'player-web' }"), 'The production dependency audit must cover Player Web.');
 requireMatch(Array.isArray(dependencyPolicy.scopes?.web?.allowed), 'The dependency advisory policy must define a Player Web scope.');
-requireMatch(apiPackage.engines?.node === '22.16.0' && apiPackage.engines?.npm === '10.9.2', 'The production API runtime must pin Node 22.16.0 and npm 10.9.2.');
+requireMatch(apiPackage.engines?.node === '22.24.0' && apiPackage.engines?.npm === '10.9.2', 'The production API runtime must pin Node 22.24.0 and npm 10.9.2.');
 requireMatch(apiVercel.git?.deploymentEnabled === false, 'API Git auto-deployments must remain disabled so exact-SHA candidates can be tested before promotion.');
-requireMatch(playerWebPackage.engines?.node === '22.16.0' && playerWebPackage.engines?.npm === '10.9.2', 'The production Player Web runtime must pin Node 22.16.0 and npm 10.9.2.');
+requireMatch(playerWebPackage.engines?.node === '22.24.0' && playerWebPackage.engines?.npm === '10.9.2', 'The production Player Web runtime must pin Node 22.24.0 and npm 10.9.2.');
 
 const downloadedHandler = updater.slice(updater.indexOf("autoUpdater.on('update-downloaded'"), updater.indexOf("nativeAutoUpdater.on('before-quit-for-update'"));
 requireMatch(updater.includes('autoUpdater.autoInstallOnAppQuit = false'), 'The updater must not install automatically on app quit.');
@@ -82,7 +82,7 @@ for (const gate of ['security:dependencies', 'check:release-controls', 'check:in
   requireMatch(ci.includes(`npm run ${gate}`), `CI is missing npm run ${gate}.`);
 }
 requireMatch(ci.includes('permissions:\n  contents: read') || ci.includes('permissions:\r\n  contents: read'), 'CI must use explicit read-only repository permissions.');
-requireMatch(ci.includes('node-version: 22.16.0') && ci.includes('npm install --global npm@10.9.2'), 'CI must pin Node 22.16.0 and npm 10.9.2.');
+requireMatch(ci.includes('node-version: 22.24.0') && ci.includes('npm install --global npm@10.9.2'), 'CI must pin Node 22.24.0 and npm 10.9.2.');
 for (const playerGate of ['player:release:verify', 'player:config:verify', 'player:expo:check', 'player:expo:doctor', 'player:export:ios', 'player:prebuild:ios', 'test:firestore-rules']) {
   requireMatch(ci.includes(`npm run ${playerGate}`), `CI is missing npm run ${playerGate}.`);
 }

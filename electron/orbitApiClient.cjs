@@ -81,6 +81,7 @@ function createOrbitApiClient(dependencies) {
   const platform = dependencies.platform || process.platform;
   const randomUUID = dependencies.randomUUID || (() => crypto.randomUUID());
   const readLocalDatabase = dependencies.readLocalDatabase;
+  const refreshCachedPilotAccess = dependencies.refreshCachedPilotAccess;
   const migrateLocalAccountToPilotAccess = dependencies.migrateLocalAccountToPilotAccess || (() => null);
   const setIntervalImpl = dependencies.setIntervalImpl || setInterval;
   const setTimeoutImpl = dependencies.setTimeoutImpl || setTimeout;
@@ -495,6 +496,14 @@ function createOrbitApiClient(dependencies) {
     const authKey = getClientAuthKeyFromAccess(access);
     const accountKey = getAccountKeyFromAccess(access);
     if (!authKey || typeof fetchImpl !== 'function') return { ok: false, managed: false, active: false, error: 'Pilot authorization is unavailable.' };
+    const requestAccess = { authorizationCode: authKey, licenseId: typeof access?.licenseId === 'string' ? access.licenseId : '' };
+    let expectedAccessHash;
+    try {
+      const cachedAccess = readLocalDatabase?.(accountKey)?.state?.settings?.pilotAccess;
+      if (isRecord(cachedAccess)) expectedAccessHash = crypto.createHash('sha256').update(JSON.stringify(cachedAccess)).digest('hex');
+    } catch {
+      // An unavailable offline cache must not change the server validation result.
+    }
     const controller = new AbortController();
     const timeout = setTimeoutImpl(() => controller.abort(), 5000);
     try {
@@ -507,6 +516,19 @@ function createOrbitApiClient(dependencies) {
         signal: controller.signal
       });
       const { payload } = await readApiResponse(response);
+      const license = payload?.license;
+      if (response.status === 200 && response.ok && payload?.ok === true && payload.managed === true && payload.active === true
+        && isRecord(license) && license.status === 'active' && expectedAccessHash
+        && sanitizeAccountKey(license.accountKey || license.licenseId) === accountKey
+        && sanitizeAccountKey(requestAccess.licenseId) && sanitizeAccountKey(license.licenseId) === sanitizeAccountKey(requestAccess.licenseId)
+        && typeof license.expiresAt === 'string' && Date.parse(license.expiresAt) > now().getTime()) {
+        try {
+          refreshCachedPilotAccess?.(requestAccess, expectedAccessHash, license);
+        } catch {
+          // Best-effort metadata durability must not turn a valid license into a
+          // failed validation or enqueue a business-state save.
+        }
+      }
       return {
         ok: response.ok && payload?.ok !== false,
         managed: Boolean(payload?.managed || payload?.license),
@@ -619,8 +641,25 @@ function createOrbitApiClient(dependencies) {
       revisionByAccount.set(record.accountKey, record.revision);
       if (priorRevision !== record.revision) {
         try {
-          if (durablePendingEnabled) writeLocalDatabase(record.state, record.revision);
-          else writeLocalDatabase(record.state);
+          const cachedAccess = readLocalDatabase(record.accountKey)?.state?.settings?.pilotAccess;
+          const incomingAccess = record.state?.settings?.pilotAccess;
+          // Room snapshots carry business state, not a fresh license/status
+          // decision. Preserve matching validated access only in the offline
+          // cache; never alter the canonical response or its protocol hash.
+          const retainAccess = isRecord(cachedAccess) && isRecord(incomingAccess)
+            && cachedAccess.serverManaged === true && cachedAccess.authorized === true
+            && typeof cachedAccess.licenseId === 'string' && Boolean(cachedAccess.licenseId)
+            && cachedAccess.licenseId === incomingAccess.licenseId
+            && typeof cachedAccess.authorizationCode === 'string' && Boolean(cachedAccess.authorizationCode)
+            && cachedAccess.authorizationCode === incomingAccess.authorizationCode
+            && getAccountKeyFromAccess(cachedAccess) === sanitizeAccountKey(record.accountKey)
+            && typeof cachedAccess.expiresAt === 'string' && Date.parse(cachedAccess.expiresAt) > now().getTime();
+          const cacheState = retainAccess ? { ...record.state, settings: { ...record.state.settings, pilotAccess: {
+            ...incomingAccess, expiresAt: cachedAccess.expiresAt, serverManaged: true,
+            ...(typeof cachedAccess.issuedTo === 'string' ? { issuedTo: cachedAccess.issuedTo } : {})
+          } } } : record.state;
+          if (durablePendingEnabled) writeLocalDatabase(cacheState, record.revision);
+          else writeLocalDatabase(cacheState);
         } catch {
           // The encrypted local cache is non-authoritative and best-effort.
         }

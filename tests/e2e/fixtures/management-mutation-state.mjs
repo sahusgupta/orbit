@@ -1,6 +1,8 @@
 export const accountKey = 'mutation-smoke';
 export const testKey = 'local-mutation-smoke-only';
-export const mutationSmokeAccounts = [accountKey, ...['401', '403', '503', 'conflict'].map(suffix => `${accountKey}-${suffix}`)];
+export const readRecoveryAccount = `${accountKey}-canonical-read-recovery`;
+export const licenseFailureAccount = `${accountKey}-deferred-license-failure`;
+export const mutationSmokeAccounts = [accountKey, ...['401', '403', '503', 'conflict'].map(suffix => `${accountKey}-${suffix}`), readRecoveryAccount, licenseFailureAccount];
 export const testKeyFor = (venueAccount) => venueAccount === accountKey ? testKey : `${testKey}-${venueAccount}`;
 export const createMutationState = (venueAccount = accountKey) => {
   const now = new Date().toISOString();
