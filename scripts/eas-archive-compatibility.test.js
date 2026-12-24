@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { describe, expect, it } from 'vitest';
 
 const owners = ['eas-cli', 'app-builder-lib', 'firebase-tools', 'node-gyp'];
@@ -53,9 +52,9 @@ describe.each(readers)('%s public Tar dependency compatibility', (_owner, ownerR
       let directoryHooks = 0;
       await tar.create({ cwd: input, file: archive, prefix: 'project', gzip: true, portable: true,
         onWriteEntry(entry) {
-          if (entry.type === 'Directory' && entry.stat) {
+          if (entry.type === 'Directory') {
             directoryHooks += 1;
-            entry.stat.mode |= 0o200;
+            entry.mode |= 0o200;
           }
         }
       }, ['.']);
@@ -68,7 +67,7 @@ describe.each(readers)('%s public Tar dependency compatibility', (_owner, ownerR
       expect(directoryHooks).toBeGreaterThan(0);
       const filter = entryPath => !entryPath.endsWith('skip.txt');
       await tar.extract({ file: archive, cwd: destination, strip: 1, filter });
-      await pipeline(fs.createReadStream(archive), tar.extract({ cwd: streamed, strip: 1, filter }));
+      await tar.extract({ cwd: streamed, strip: 1, filter, input: fs.createReadStream(archive) });
       for (const directory of [destination, streamed]) {
         expect(fs.readFileSync(path.join(directory, 'keep.txt'), 'utf8')).toBe('synthetic archive content');
         expect(fs.existsSync(path.join(directory, 'skip.txt'))).toBe(false);

@@ -17,7 +17,11 @@ const scopes = [
   { name: 'root', prefix: undefined },
   { name: 'api', prefix: 'apps/api' },
   { name: 'player', prefix: 'player-app' },
-  { name: 'web', prefix: 'player-web' }
+  { name: 'web', prefix: 'player-web' },
+  { name: 'root-tooling', prefix: undefined, includeDev: true, policyScope: 'root' },
+  { name: 'api-tooling', prefix: 'apps/api', includeDev: true, policyScope: 'api' },
+  { name: 'player-tooling', prefix: 'player-app', includeDev: true, policyScope: 'player' },
+  { name: 'web-tooling', prefix: 'player-web', includeDev: true, policyScope: 'web' }
 ];
 const failures = [];
 
@@ -62,7 +66,9 @@ function readAuditReport(result, scope) {
 }
 
 for (const scope of scopes) {
-  const args = ['audit', '--omit=dev', '--json'];
+  const args = scope.includeDev
+    ? ['audit', '--package-lock-only', '--include=dev', '--include=optional', '--include=peer', '--json']
+    : ['audit', '--omit=dev', '--json'];
   if (scope.prefix) args.push('--prefix', scope.prefix);
   const command = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'npm';
   const commandArgs = process.platform === 'win32' ? ['/d', '/s', '/c', `npm ${args.join(' ')}`] : args;
@@ -74,8 +80,9 @@ for (const scope of scopes) {
   const report = readAuditReport(result, scope.name);
   const vulnerabilities = Object.values(report.vulnerabilities);
   const lock = JSON.parse(fs.readFileSync(path.join(repositoryRoot, scope.prefix || '', 'package-lock.json'), 'utf8'));
-  failures.push(...dependencyReviewFailures(scope.name, vulnerabilities, policy.scopes?.[scope.name], lock));
-  const allowed = new Set(policy.scopes?.[scope.name]?.allowed || []);
+  const scopePolicy = policy.scopes?.[scope.policyScope || scope.name];
+  failures.push(...dependencyReviewFailures(scope.name, vulnerabilities, scopePolicy, lock));
+  const allowed = new Set(scopePolicy?.allowed || []);
   for (const vulnerability of vulnerabilities) {
     const name = String(vulnerability.name || 'unknown');
     const severity = String(vulnerability.severity || 'unknown');

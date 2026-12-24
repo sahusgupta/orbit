@@ -148,7 +148,7 @@ export function createBundledAuditFixture(manifest, lock, packageName) {
   return { manifest: fixtureManifest, lock: fixtureLock, nodePaths };
 }
 
-/** Keep every browser advisory visible; only one explicitly reviewed Node-only origin is excluded. */
+/** Keep every advisory visible; empty-origin policy requires a complete zero-finding report. */
 export function reviewBundledRuntimeAdvisories(report, fixtureLock, review, proof) {
   const failures = [];
   const dispositions = [];
@@ -166,9 +166,10 @@ export function reviewBundledRuntimeAdvisories(report, fixtureLock, review, proo
     fail('The derived audit fixture does not match the reviewed bundled package.');
   }
   const reviewedOrigins = review?.reviewedNodeOrigins;
+  const noAllowedOrigins = Array.isArray(reviewedOrigins) && reviewedOrigins.length === 0;
   const reviewedOrigin = knownOrigins.find(origin => Array.isArray(reviewedOrigins) && reviewedOrigins.length === 1
     && Object.entries(origin).every(([key, value]) => reviewedOrigins[0]?.[key] === value));
-  if (!reviewedOrigin) {
+  if (!reviewedOrigin && !noAllowedOrigins) {
     fail('Only an exact reviewed moderate Node-only matcher origin is supported.');
   }
   // Invalid configuration retains a hard failure; this fallback only permits complete diagnostics.
@@ -228,6 +229,10 @@ export function reviewBundledRuntimeAdvisories(report, fixtureLock, review, proo
   if (severities.some((severity) => !Number.isInteger(counts[severity]) || counts[severity] !== observedCounts[severity])
     || counts.total !== total || total !== Object.keys(entries).length) {
     fail('The bundled runtime audit summary does not match its vulnerability records.');
+  }
+  if (noAllowedOrigins) {
+    if (Object.keys(entries).length) fail('No bundled runtime advisory origins are allowed by the current zero-finding review.');
+    return { failures: [...new Set(failures)], dispositions };
   }
 
   let traversalSteps = 0;

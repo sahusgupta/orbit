@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "packageName": "eas-cli",
+  "version": "23.2.0",
+  "dependencies": { "tar": "8.1.12", "ts-deepmerge": "8.0.0" },
+  "patches": [
+    {
+      "id": "eas-project-archive-tar8-directory-mode",
+      "relativePath": "build/build/utils/repository.js",
+      "inputSha256": "2b67654d2a159c9db0af8c12fd48860175220449c5939b99b89d8d15028d7608",
+      "outputSha256": "16dc01d11c5bdda68d0332f18c4e8cea2b2522fc77178d866047a0055757ede7",
+      "replacements": [
+        { "from": "entry.type === 'Directory' && entry.stat", "to": "entry.type === 'Directory'" },
+        { "from": "entry.stat.mode |= 0o200;", "to": "entry.mode |= 0o200;" }
+      ]
+    },
+    {
+      "id": "eas-template-archive-tar8-input",
+      "relativePath": "build/commandUtils/new/commands.js",
+      "inputSha256": "d2f8edc1aa2b74c0719407c83dba75fe9a6aa763c28f3e8826a116d87d6b334d",
+      "outputSha256": "a12293cf016c9b5d74118cf832325b12a230003d8e4949ac635978306a5f2afe",
+      "replacements": [
+        {
+          "from": "await (0, promises_1.pipeline)(tarballResponse.body, (0, tar_1.extract)({ cwd: targetProjectDir, strip: 1 }));",
+          "to": "await (0, tar_1.extract)({ cwd: targetProjectDir, strip: 1, input: tarballResponse.body });"
+        }
+      ]
+    },
+    {
+      "id": "eas-project-configuration-named-merge",
+      "relativePath": "build/commandUtils/new/projectFiles.js",
+      "inputSha256": "b61e6791d125d548662d8bd142adde7f2966d58f5bbcdc43346e710d2e02740d",
+      "outputSha256": "e4e9e60c723d28d8b46c786978af89f24bec422ea0165d482c1105f49718d043",
+      "replacements": [
+        {
+          "from": "const ts_deepmerge_1 = tslib_1.__importDefault(require(\"ts-deepmerge\"));",
+          "to": "const ts_deepmerge_1 = require(\"ts-deepmerge\");"
+        },
+        {
+          "from": "const mergedConfig = (0, ts_deepmerge_1.default)(baseExpoConfig, expoConfig);",
+          "to": "const mergedConfig = (0, ts_deepmerge_1.merge)(baseExpoConfig, expoConfig);"
+        }
+      ]
+    }
+  ]
+}

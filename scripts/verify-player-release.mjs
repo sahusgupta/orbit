@@ -10,6 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8');
 const json = (relativePath) => JSON.parse(read(relativePath));
 const require = createRequire(import.meta.url);
+const { checkToolingCompatibilityPatches } = require('./tooling-compatibility-patches.cjs');
+checkToolingCompatibilityPatches({ rootDirectory: root });
 const {
   PRODUCTION_ORIGIN,
   validateProductionEnvironment,

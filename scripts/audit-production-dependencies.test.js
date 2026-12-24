@@ -37,13 +37,13 @@ beforeEach(() => {
   mocked.spawnSync.mockImplementation(() => result());
   mocked.bundled.mockResolvedValue(undefined);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe('production dependency gate existing contracts', () => {
-  it('audits the four fixed production scopes and calls the bundled gate only after all four', async () => {
+  it('audits production and complete lockfiles for all four scopes before bundled work', async () => {
     mocked.bundled.mockImplementation(async (root) => {
       expect(root).toBe(repositoryRoot);
-      expect(mocked.spawnSync).toHaveBeenCalledTimes(4);
+      expect(mocked.spawnSync).toHaveBeenCalledTimes(8);
     });
     await importGate();
     const prefixes = [undefined, 'apps/api', 'player-app', 'player-web'];
@@ -55,13 +55,34 @@ describe('production dependency gate existing contracts', () => {
         cwd: repositoryRoot, encoding: 'utf8', windowsHide: true
       });
     });
+    prefixes.forEach((prefix, index) => {
+      const args = ['audit', '--package-lock-only', '--include=dev', '--include=optional', '--include=peer', '--json', ...(prefix ? ['--prefix', prefix] : [])];
+      const command = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'npm';
+      const commandArgs = process.platform === 'win32' ? ['/d', '/s', '/c', `npm ${args.join(' ')}`] : args;
+      expect(mocked.spawnSync).toHaveBeenNthCalledWith(index + 5, command, commandArgs, {
+        cwd: repositoryRoot, encoding: 'utf8', windowsHide: true
+      });
+    });
     expect(mocked.bundled).toHaveBeenCalledTimes(1);
+  });
+
+  it('explicitly includes every dependency class in full audits despite ambient production and omit settings', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('NPM_CONFIG_OMIT', 'dev optional peer');
+    await importGate();
+    for (const call of mocked.spawnSync.mock.calls.slice(4)) {
+      const arguments_ = call[1].join(' ');
+      expect(arguments_).toContain('--include=dev');
+      expect(arguments_).toContain('--include=optional');
+      expect(arguments_).toContain('--include=peer');
+    }
+    expect(mocked.spawnSync).toHaveBeenCalledTimes(8);
   });
 
   it.each([0, 1])('rejects an unreviewed positive report with status %s under the real policy', async (status) => {
     mocked.spawnSync.mockReturnValueOnce(result(findingReport(), { status }));
     await expect(importGate()).rejects.toThrow('unreviewed-package (high) is not in the reviewed policy');
-    expect(mocked.spawnSync).toHaveBeenCalledTimes(4);
+    expect(mocked.spawnSync).toHaveBeenCalledTimes(8);
     expect(mocked.bundled).not.toHaveBeenCalled();
   });
 
@@ -95,15 +116,24 @@ describe('production dependency gate existing contracts', () => {
   it('retains the inclusive UTC review deadline without changing audit order', async () => {
     vi.mocked(Date.now).mockReturnValue(policyDeadline);
     await importGate();
-    expect(mocked.spawnSync).toHaveBeenCalledTimes(4);
+    expect(mocked.spawnSync).toHaveBeenCalledTimes(8);
     expect(mocked.bundled).toHaveBeenCalledTimes(1);
   });
 
-  it('preserves a bundled-gate rejection after four valid scope reports', async () => {
+  it('preserves a bundled-gate rejection after eight valid scope reports', async () => {
     const error = new Error('fixture bundled rejection');
     mocked.bundled.mockRejectedValueOnce(error);
     await expect(importGate()).rejects.toBe(error);
-    expect(mocked.spawnSync).toHaveBeenCalledTimes(4);
+    expect(mocked.spawnSync).toHaveBeenCalledTimes(8);
+  });
+
+  it.each([['root-tooling', 4], ['api-tooling', 5], ['player-tooling', 6], ['web-tooling', 7]])
+  ('blocks a development-only finding in %s even when production scopes are clean', async (scope, scopeIndex) => {
+    for (let index = 0; index < scopeIndex; index += 1) mocked.spawnSync.mockReturnValueOnce(result());
+    mocked.spawnSync.mockReturnValueOnce(result(findingReport(), { status: 1 }));
+    await expect(importGate()).rejects.toThrow(`${scope}:unreviewed-package (high) is not in the reviewed policy`);
+    expect(mocked.spawnSync).toHaveBeenCalledTimes(8);
+    expect(mocked.bundled).not.toHaveBeenCalled();
   });
 });
 
@@ -159,7 +189,7 @@ describe('production dependency gate fails closed on malformed audit evidence', 
     expect(mocked.bundled).not.toHaveBeenCalled();
   });
 
-  it.each([1, 2, 3])('rejects an invalid process result in scope index %s', async (index) => {
+  it.each([1, 2, 3, 4, 5, 6, 7])('rejects an invalid process result in scope index %s', async (index) => {
     for (let prior = 0; prior < index; prior += 1) mocked.spawnSync.mockReturnValueOnce(result());
     mocked.spawnSync.mockReturnValueOnce(result(report(), { status: 2 }));
     await expect(importGate()).rejects.toThrow();

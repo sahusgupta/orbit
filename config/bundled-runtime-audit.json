@@ -19,7 +19,7 @@
         "vite": "7.3.8",
         "@vitejs/plugin-react": "5.2.0"
       },
-      "review": "docs/agent/reviews/2026-12-11-exceljs-runtime-boundary.md",
+      "review": "docs/agent/reviews/2026-12-21-dependency-remediation.md",
       "reviewedNodeVersions": {
         "node_modules/exceljs": "3.10.0",
         "node_modules/archiver": "4.0.2",
@@ -28,14 +28,7 @@
         "node_modules/glob/node_modules/minimatch": "3.1.5",
         "node_modules/zip-stream": "3.0.1"
       },
-      "reviewedNodeOrigins": [
-        {
-          "name": "glob",
-          "url": "https://github.com/advisories/GHSA-c6wh-w8c3-cv3g",
-          "severity": "moderate",
-          "range": "<=14.0.5"
-        }
-      ]
+      "reviewedNodeOrigins": []
     }
   ]
 }

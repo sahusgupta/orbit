@@ -1,5 +1,5 @@
 {
-  "reviewBy": "2026-12-18",
+  "reviewBy": "2026-12-28",
   "scopes": {
     "root": {
       "allowed": []
@@ -8,7 +8,7 @@
       "allowed": []
     },
     "player": {
-      "review": "docs/agent/reviews/2026-12-11-security-release-dependencies.md",
+      "review": "docs/agent/reviews/2026-12-21-dependency-remediation.md",
       "allowed": []
     },
     "web": {

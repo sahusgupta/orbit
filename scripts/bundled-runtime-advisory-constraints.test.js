@@ -60,6 +60,14 @@ function currentGlob() {
   return value;
 }
 
+function zeroOriginPolicy() {
+  const value = current();
+  value.review.reviewedNodeOrigins = [];
+  value.report.vulnerabilities = {};
+  value.report.metadata.vulnerabilities = { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 };
+  return value;
+}
+
 describe('audit-only bundled dependency fixture', () => {
   it('derives the actual ExcelJS closure without other development glob versions or source mutations', () => {
     const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -166,6 +174,60 @@ describe('audit-only bundled dependency fixture', () => {
 });
 
 describe('bundled browser runtime advisory retention', () => {
+  it('keeps the shipped ExcelJS review free of allowed advisory origins', () => {
+    const config = JSON.parse(fs.readFileSync(new URL('../config/bundled-runtime-audit.json', import.meta.url), 'utf8'));
+    expect(config.dependencies).toHaveLength(1);
+    expect(config.dependencies[0].packageName).toBe('exceljs');
+    expect(config.dependencies[0].reviewedNodeOrigins).toEqual([]);
+  });
+
+  it('accepts a complete zero audit with no allowed origins while retaining the exact artifact and lock proof', () => {
+    const value = zeroOriginPolicy();
+    const original = JSON.stringify(value);
+    expect(check(value)).toEqual({ failures: [], dispositions: [] });
+    expect(JSON.stringify(value)).toBe(original);
+  });
+
+  it.each(['info', 'low', 'moderate', 'high', 'critical'])('rejects every %s advisory when no origins are allowed', severity => {
+    const value = zeroOriginPolicy();
+    value.report.vulnerabilities.exceljs = { name: 'exceljs', severity, range: '*', nodes: [paths.exceljs],
+      via: [{ ...origin(), name: 'exceljs', dependency: 'exceljs', severity }] };
+    value.report.metadata.vulnerabilities[severity] = 1;
+    value.report.metadata.vulnerabilities.total = 1;
+    blocked(value);
+  });
+
+  it.each([current, currentGlob])('rejects historically reviewed Node-only origins when no origins are currently allowed %#', factory => {
+    const value = factory();
+    value.review.reviewedNodeOrigins = [];
+    blocked(value);
+  });
+
+  it.each([
+    value => { value.report = null; },
+    value => { value.report = {}; },
+    value => { value.report.error = { code: 'NETWORK' }; },
+    value => { value.report.auditReportVersion = 3; },
+    value => { value.report.vulnerabilities = []; },
+    value => { delete value.report.metadata; },
+    value => { delete value.report.metadata.vulnerabilities.info; },
+    value => { value.report.metadata.vulnerabilities.total = 1; },
+    value => { value.report.metadata.vulnerabilities.moderate = 1; },
+    value => { value.report.metadata.vulnerabilities.high = -1; },
+    value => { value.report.metadata.vulnerabilities.low = '0'; },
+    value => { value.proof = undefined; },
+    value => { value.proof.valid = false; },
+    value => { value.proof.browserEntrySha256 = 'b'.repeat(64); },
+    value => { value.review.reviewedNodeVersions[paths.glob] = '8.0.0'; },
+    value => { delete value.fixture.lock.packages[paths.minimatch].integrity; },
+    value => { value.review.reviewedNodeOrigins = undefined; },
+    value => { value.review.reviewedNodeOrigins = {}; }
+  ])('fails closed for incomplete zero-audit evidence, proof or configuration %#', mutate => {
+    const value = zeroOriginPolicy();
+    mutate(value);
+    blocked(value);
+  });
+
   it('retains all five exact reviewed legacy Glob findings only with browser artifact proof', () => {
     const value = currentGlob();
     const original = JSON.stringify(value);

@@ -62,6 +62,8 @@ requireMatch(includesAll(ci, ['npm run e2e:management:movements', 'npm run e2e:m
 requireMatch(includesAll(packagedSmoke, ['localRuntimeEnvironment()', "ORBIT_API_URL: 'http://127.0.0.1:9'", "VITE_ENABLE_FIREBASE_SYNC: 'false'", "ORBIT_ENABLE_FIREBASE_SYNC: 'false'"])
   && !packagedSmoke.includes('...process.env'), 'Packaged smoke must whitelist runtime environment and disable hosted state/sync boundaries.');
 requireMatch(packageJson.scripts['release:win:artifact']?.includes('--publish never'), 'The artifact command must never publish directly.');
+requireMatch(packageJson.scripts.postinstall === 'node scripts/apply-tooling-compatibility-patches.cjs', 'Clean root installs must apply the reviewed EAS compatibility migrations.');
+requireMatch(packageJson.scripts['check:tooling-compatibility'] === 'node scripts/apply-tooling-compatibility-patches.cjs --check', 'The installed tooling compatibility check must remain available.');
 requireMatch(!packageJson.scripts['dist:win:publish'], 'The legacy direct-publish command must be removed.');
 requireMatch(/sourcemap:\s*false/.test(vite), 'Desktop renderer source maps must be explicitly disabled.');
 requireMatch(dependencyAudit.includes("{ name: 'web', prefix: 'player-web' }"), 'The production dependency audit must cover Player Web.');
